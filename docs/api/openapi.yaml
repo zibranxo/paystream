@@ -1,0 +1,1585 @@
+openapi: 3.1.0
+info:
+  title: PayStream Payment Gateway & Core API
+  version: 1.0.0
+  description: |
+    Authoritative OpenAPI 3.1 contract for PayStream covering:
+    - Public Merchant & Dashboard BFF routes (`/v1/*` served by `gateway`)
+    - Internal Gateway-to-Core routes (`/internal/v1/*` served by `core`)
+servers:
+  - url: http://localhost:3000
+    description: API Gateway (External / Dashboard BFF)
+  - url: http://localhost:8080
+    description: Payment Core (Internal API)
+
+tags:
+  - name: Health
+  - name: Payments
+  - name: Settlements
+  - name: Reconciliation
+  - name: Webhooks
+  - name: Chaos
+  - name: InternalAuth
+  - name: InternalPayments
+  - name: InternalSettlements
+  - name: InternalReconciliation
+  - name: InternalWebhooks
+
+components:
+  securitySchemes:
+    BearerApiKey:
+      type: http
+      scheme: bearer
+      bearerFormat: sk_test_<prefix>_<secret>
+      description: Merchant API key passed as `Authorization: Bearer sk_test_<prefix>_<secret>`.
+
+  parameters:
+    IdempotencyKeyHeader:
+      name: Idempotency-Key
+      in: header
+      required: true
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 128
+      description: Client-supplied idempotency key required on mutating payment POST endpoints.
+    InternalMerchantIdHeader:
+      name: X-Merchant-Id
+      in: header
+      required: true
+      schema:
+        type: string
+        format: uuid
+    InternalRequestIdHeader:
+      name: X-Request-Id
+      in: header
+      required: true
+      schema:
+        type: string
+    TraceparentHeader:
+      name: traceparent
+      in: header
+      required: false
+      schema:
+        type: string
+        pattern: '^[0-9a-f]{2}-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$'
+    InternalIdempotencyKeyHeader:
+      name: X-Idempotency-Key
+      in: header
+      required: true
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 128
+    InternalRequestHashHeader:
+      name: X-Request-Hash
+      in: header
+      required: true
+      schema:
+        type: string
+        minLength: 64
+        maxLength: 64
+      description: SHA-256 hex digest of `METHOD:PATH:canonicalSortedJson`.
+    PaymentIdPath:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+
+  headers:
+    X-Request-Id:
+      schema:
+        type: string
+    X-RateLimit-Limit:
+      schema:
+        type: integer
+    X-RateLimit-Remaining:
+      schema:
+        type: integer
+    X-Idempotent-Replay:
+      schema:
+        type: string
+        enum: ["true", "false"]
+    Retry-After:
+      schema:
+        type: string
+
+  schemas:
+    PaymentStatus:
+      type: string
+      enum:
+        - CREATED
+        - PENDING_ACQUIRER
+        - AUTHORIZED
+        - FAILED
+        - CAPTURED
+        - VOIDED
+        - EXPIRED
+        - PARTIALLY_REFUNDED
+        - REFUNDED
+
+    CaptureMethod:
+      type: string
+      enum:
+        - AUTOMATIC
+        - MANUAL
+
+    ErrorEnvelope:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [type, code, message, request_id]
+          properties:
+            type:
+              type: string
+              example: invalid_request
+            code:
+              type: string
+              enum:
+                - validation_failed
+                - unauthenticated
+                - card_declined
+                - resource_not_found
+                - idempotency_in_progress
+                - invalid_state_transition
+                - idempotency_key_reuse
+                - amount_exceeds_limit
+                - rate_limited
+                - acquirer_unavailable
+                - internal_error
+            message:
+              type: string
+            request_id:
+              type: string
+
+    CreatePaymentRequest:
+      type: object
+      required: [order_reference, amount_minor, currency, payment_token]
+      additionalProperties: false
+      properties:
+        order_reference:
+          type: string
+          minLength: 1
+          maxLength: 128
+        amount_minor:
+          type: integer
+          format: int64
+          minimum: 1
+        currency:
+          type: string
+          pattern: '^[A-Z]{3}$'
+          example: INR
+        capture_method:
+          $ref: '#/components/schemas/CaptureMethod'
+          default: MANUAL
+        payment_token:
+          type: string
+          minLength: 1
+          maxLength: 128
+        metadata:
+          type: object
+          additionalProperties: true
+
+    CapturePaymentRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        amount_minor:
+          type: integer
+          format: int64
+          minimum: 1
+
+    RefundPaymentRequest:
+      type: object
+      required: [amount_minor]
+      additionalProperties: false
+      properties:
+        amount_minor:
+          type: integer
+          format: int64
+          minimum: 1
+        reason:
+          type: string
+          maxLength: 256
+
+    PaymentResponse:
+      type: object
+      required:
+        - id
+        - merchant_id
+        - order_reference
+        - amount_minor
+        - captured_minor
+        - refunded_minor
+        - currency
+        - capture_method
+        - status
+        - acquirer_ref
+        - version
+        - created_at
+        - updated_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        merchant_id:
+          type: string
+          format: uuid
+        order_reference:
+          type: string
+        amount_minor:
+          type: integer
+          format: int64
+        captured_minor:
+          type: integer
+          format: int64
+        refunded_minor:
+          type: integer
+          format: int64
+        currency:
+          type: string
+        capture_method:
+          $ref: '#/components/schemas/CaptureMethod'
+        status:
+          $ref: '#/components/schemas/PaymentStatus'
+        acquirer_ref:
+          type: string
+        failure_code:
+          type: [string, "null"]
+        failure_message:
+          type: [string, "null"]
+        metadata:
+          type: object
+          additionalProperties: true
+        version:
+          type: integer
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    RefundResponse:
+      type: object
+      required: [id, payment_id, merchant_id, amount_minor, currency, status, acquirer_ref, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        payment_id:
+          type: string
+          format: uuid
+        merchant_id:
+          type: string
+          format: uuid
+        amount_minor:
+          type: integer
+          format: int64
+        currency:
+          type: string
+        status:
+          type: string
+          enum: [PENDING, SUCCEEDED, FAILED]
+        acquirer_ref:
+          type: string
+        reason:
+          type: [string, "null"]
+        created_at:
+          type: string
+          format: date-time
+
+    PaymentListResponse:
+      type: object
+      required: [data, has_more]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/PaymentResponse'
+        next_cursor:
+          type: [string, "null"]
+          description: Base64URL encoded JSON `{"c":"<ISO-8601>","i":"<UUIDv7>"}`.
+        has_more:
+          type: boolean
+
+    PaymentEventResponse:
+      type: object
+      required: [id, payment_id, to_status, actor, created_at]
+      properties:
+        id:
+          type: integer
+          format: int64
+        payment_id:
+          type: string
+          format: uuid
+        from_status:
+          type: [string, "null"]
+        to_status:
+          type: string
+        actor:
+          type: string
+        reason:
+          type: [string, "null"]
+        request_id:
+          type: [string, "null"]
+        created_at:
+          type: string
+          format: date-time
+
+    LedgerEntryDto:
+      type: object
+      required: [id, txn_id, account_code, account_type, direction, amount_minor, currency, created_at]
+      properties:
+        id:
+          type: integer
+          format: int64
+        txn_id:
+          type: string
+          format: uuid
+        account_code:
+          type: string
+        account_type:
+          type: string
+          enum: [ASSET, LIABILITY, REVENUE, EXPENSE]
+        direction:
+          type: string
+          enum: [D, C]
+        amount_minor:
+          type: integer
+          format: int64
+        currency:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+
+    LedgerTxnDto:
+      type: object
+      required: [id, kind, idempotency_ref, created_at, entries]
+      properties:
+        id:
+          type: string
+          format: uuid
+        payment_id:
+          type: [string, "null"]
+          format: uuid
+        settlement_id:
+          type: [string, "null"]
+          format: uuid
+        kind:
+          type: string
+          enum: [CAPTURE, REFUND, ACQUIRER_SETTLEMENT, MERCHANT_PAYOUT, RECON_ADJUSTMENT]
+        idempotency_ref:
+          type: string
+        description:
+          type: [string, "null"]
+        created_at:
+          type: string
+          format: date-time
+        entries:
+          type: array
+          items:
+            $ref: '#/components/schemas/LedgerEntryDto'
+
+    SettlementDateRequest:
+      type: object
+      required: [settlement_date]
+      additionalProperties: false
+      properties:
+        settlement_date:
+          type: string
+          format: date
+          example: "2026-12-04"
+
+    SettlementDto:
+      type: object
+      required: [id, merchant_id, settlement_date, currency, gross_capture_minor, refund_minor, fee_minor, net_payout_minor, status, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        merchant_id:
+          type: string
+          format: uuid
+        settlement_date:
+          type: string
+          format: date
+        currency:
+          type: string
+        gross_capture_minor:
+          type: integer
+          format: int64
+        refund_minor:
+          type: integer
+          format: int64
+        fee_minor:
+          type: integer
+          format: int64
+        net_payout_minor:
+          type: integer
+          format: int64
+        status:
+          type: string
+          enum: [CREATED, PROCESSING, PAID, FAILED]
+        created_at:
+          type: string
+          format: date-time
+        paid_at:
+          type: [string, "null"]
+          format: date-time
+
+    ReconRunDto:
+      type: object
+      required: [id, settlement_date, status, total_internal_rows, total_acquirer_rows, matched_count, break_count, started_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        settlement_date:
+          type: string
+          format: date
+        status:
+          type: string
+          enum: [RUNNING, COMPLETED, FAILED]
+        total_internal_rows:
+          type: integer
+        total_acquirer_rows:
+          type: integer
+        matched_count:
+          type: integer
+        break_count:
+          type: integer
+        started_at:
+          type: string
+          format: date-time
+        completed_at:
+          type: [string, "null"]
+          format: date-time
+
+    ReconBreakDto:
+      type: object
+      required: [id, recon_run_id, settlement_date, break_type, status, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        recon_run_id:
+          type: string
+          format: uuid
+        settlement_date:
+          type: string
+          format: date
+        acquirer_ref:
+          type: [string, "null"]
+        payment_id:
+          type: [string, "null"]
+          format: uuid
+        break_type:
+          type: string
+          enum:
+            - MISSING_AT_ACQUIRER
+            - MISSING_INTERNALLY
+            - AMOUNT_MISMATCH
+            - DUPLICATE
+            - TIMING_DIFFERENCE
+            - FEE_MISMATCH
+        internal_amount_minor:
+          type: [integer, "null"]
+          format: int64
+        acquirer_amount_minor:
+          type: [integer, "null"]
+          format: int64
+        internal_fee_minor:
+          type: [integer, "null"]
+          format: int64
+        acquirer_fee_minor:
+          type: [integer, "null"]
+          format: int64
+        status:
+          type: string
+          enum: [OPEN, INVESTIGATING, RESOLVED, WRITTEN_OFF]
+        resolution_note:
+          type: [string, "null"]
+        adjustment_txn_id:
+          type: [string, "null"]
+          format: uuid
+        created_at:
+          type: string
+          format: date-time
+        resolved_at:
+          type: [string, "null"]
+          format: date-time
+
+    ResolveBreakRequest:
+      type: object
+      required: [status]
+      additionalProperties: false
+      properties:
+        status:
+          type: string
+          enum: [RESOLVED, WRITTEN_OFF]
+        resolution_note:
+          type: string
+          maxLength: 500
+        create_adjustment:
+          type: boolean
+          default: false
+        adjustment_amount_minor:
+          type: integer
+          format: int64
+        currency:
+          type: string
+          pattern: '^[A-Z]{3}$'
+
+    CreateWebhookEndpointRequest:
+      type: object
+      required: [url, secret_current]
+      additionalProperties: false
+      properties:
+        url:
+          type: string
+          format: uri
+        secret_current:
+          type: string
+          minLength: 16
+          maxLength: 256
+        secret_previous:
+          type: string
+          minLength: 16
+          maxLength: 256
+
+    WebhookEndpointDto:
+      type: object
+      required: [id, merchant_id, url, enabled, consecutive_failures, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        merchant_id:
+          type: string
+          format: uuid
+        url:
+          type: string
+        enabled:
+          type: boolean
+        consecutive_failures:
+          type: integer
+        created_at:
+          type: string
+          format: date-time
+
+    WebhookDeliveryDto:
+      type: object
+      required: [id, outbox_event_id, endpoint_id, merchant_id, event_type, payload, status, attempts, next_attempt_at, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        outbox_event_id:
+          type: integer
+          format: int64
+        endpoint_id:
+          type: string
+          format: uuid
+        merchant_id:
+          type: string
+          format: uuid
+        event_type:
+          type: string
+        payload:
+          type: object
+          additionalProperties: true
+        status:
+          type: string
+          enum: [PENDING, DELIVERED, RETRYING, DEAD_LETTERED]
+        attempts:
+          type: integer
+        last_http_status:
+          type: [integer, "null"]
+        last_error:
+          type: [string, "null"]
+        next_attempt_at:
+          type: string
+          format: date-time
+        delivered_at:
+          type: [string, "null"]
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+
+    ChaosConfigRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        extraLatencyMs:
+          type: integer
+          minimum: 0
+          maximum: 30000
+        error5xxRate:
+          type: number
+          minimum: 0
+          maximum: 1
+        dropResponseRate:
+          type: number
+          minimum: 0
+          maximum: 1
+
+    ApiKeyLookupResponse:
+      type: object
+      required: [api_key_id, merchant_id, key_prefix, key_hash, mode, rate_limit_rps, burst_capacity, fee_bps]
+      properties:
+        api_key_id:
+          type: string
+          format: uuid
+        merchant_id:
+          type: string
+          format: uuid
+        key_prefix:
+          type: string
+        key_hash:
+          type: string
+        mode:
+          type: string
+          enum: [TEST, LIVE]
+        rate_limit_rps:
+          type: integer
+        burst_capacity:
+          type: integer
+        fee_bps:
+          type: integer
+        revoked_at:
+          type: [string, "null"]
+          format: date-time
+
+  responses:
+    StandardError400:
+      description: Validation failed
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+    StandardError401:
+      description: Unauthenticated
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+    StandardError402:
+      description: Card declined by acquirer
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+    StandardError404:
+      description: Resource not found
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+    StandardError409:
+      description: Conflict (in-progress idempotency or invalid state transition)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+    StandardError422:
+      description: Unprocessable entity (idempotency key reuse or amount exceeds limit)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+    StandardError429:
+      description: Rate limited
+      headers:
+        Retry-After:
+          $ref: '#/components/headers/Retry-After'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+    StandardError503:
+      description: Acquirer unavailable
+      headers:
+        Retry-After:
+          $ref: '#/components/headers/Retry-After'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+
+paths:
+  /healthz:
+    get:
+      tags: [Health]
+      summary: Liveness probe
+      responses:
+        "200":
+          description: Service process is alive
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: ok
+
+  /readyz:
+    get:
+      tags: [Health]
+      summary: Readiness probe (verifies Postgres and downstream dependencies)
+      responses:
+        "200":
+          description: Service is ready to accept traffic
+        "503":
+          description: Service dependencies unavailable
+
+  /v1/payments:
+    post:
+      tags: [Payments]
+      summary: Create and authorize a payment
+      security:
+        - BearerApiKey: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKeyHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreatePaymentRequest'
+      responses:
+        "201":
+          description: Payment authorized or automatically captured
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/X-RateLimit-Limit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/X-RateLimit-Remaining'
+            X-Idempotent-Replay:
+              $ref: '#/components/headers/X-Idempotent-Replay'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaymentResponse'
+        "202":
+          description: Acquirer timeout; payment retained in PENDING_ACQUIRER for inquiry recovery
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaymentResponse'
+        "400": { $ref: '#/components/responses/StandardError400' }
+        "401": { $ref: '#/components/responses/StandardError401' }
+        "402": { $ref: '#/components/responses/StandardError402' }
+        "409": { $ref: '#/components/responses/StandardError409' }
+        "422": { $ref: '#/components/responses/StandardError422' }
+        "429": { $ref: '#/components/responses/StandardError429' }
+        "503": { $ref: '#/components/responses/StandardError503' }
+    get:
+      tags: [Payments]
+      summary: Keyset-paginated list of merchant payments
+      security:
+        - BearerApiKey: []
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/PaymentStatus'
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: cursor
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Paginated payment list
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaymentListResponse'
+        "400": { $ref: '#/components/responses/StandardError400' }
+        "401": { $ref: '#/components/responses/StandardError401' }
+        "429": { $ref: '#/components/responses/StandardError429' }
+
+  /v1/payments/{id}:
+    get:
+      tags: [Payments]
+      summary: Fetch payment by ID (versioned Redis cache-aside)
+      security:
+        - BearerApiKey: []
+      parameters:
+        - $ref: '#/components/parameters/PaymentIdPath'
+      responses:
+        "200":
+          description: Payment found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaymentResponse'
+        "401": { $ref: '#/components/responses/StandardError401' }
+        "404": { $ref: '#/components/responses/StandardError404' }
+        "429": { $ref: '#/components/responses/StandardError429' }
+
+  /v1/payments/{id}/capture:
+    post:
+      tags: [Payments]
+      summary: Full or partial capture of an AUTHORIZED payment
+      security:
+        - BearerApiKey: []
+      parameters:
+        - $ref: '#/components/parameters/PaymentIdPath'
+        - $ref: '#/components/parameters/IdempotencyKeyHeader'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CapturePaymentRequest'
+      responses:
+        "200":
+          description: Payment captured
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaymentResponse'
+        "400": { $ref: '#/components/responses/StandardError400' }
+        "401": { $ref: '#/components/responses/StandardError401' }
+        "404": { $ref: '#/components/responses/StandardError404' }
+        "409": { $ref: '#/components/responses/StandardError409' }
+        "422": { $ref: '#/components/responses/StandardError422' }
+        "429": { $ref: '#/components/responses/StandardError429' }
+        "503": { $ref: '#/components/responses/StandardError503' }
+
+  /v1/payments/{id}/void:
+    post:
+      tags: [Payments]
+      summary: Void an uncaptured AUTHORIZED payment
+      security:
+        - BearerApiKey: []
+      parameters:
+        - $ref: '#/components/parameters/PaymentIdPath'
+        - $ref: '#/components/parameters/IdempotencyKeyHeader'
+      responses:
+        "200":
+          description: Payment voided
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaymentResponse'
+        "400": { $ref: '#/components/responses/StandardError400' }
+        "401": { $ref: '#/components/responses/StandardError401' }
+        "404": { $ref: '#/components/responses/StandardError404' }
+        "409": { $ref: '#/components/responses/StandardError409' }
+        "422": { $ref: '#/components/responses/StandardError422' }
+        "429": { $ref: '#/components/responses/StandardError429' }
+        "503": { $ref: '#/components/responses/StandardError503' }
+
+  /v1/payments/{id}/refunds:
+    post:
+      tags: [Payments]
+      summary: Full or partial refund of a captured payment
+      security:
+        - BearerApiKey: []
+      parameters:
+        - $ref: '#/components/parameters/PaymentIdPath'
+        - $ref: '#/components/parameters/IdempotencyKeyHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefundPaymentRequest'
+      responses:
+        "201":
+          description: Refund succeeded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RefundResponse'
+        "400": { $ref: '#/components/responses/StandardError400' }
+        "401": { $ref: '#/components/responses/StandardError401' }
+        "402": { $ref: '#/components/responses/StandardError402' }
+        "404": { $ref: '#/components/responses/StandardError404' }
+        "409": { $ref: '#/components/responses/StandardError409' }
+        "422": { $ref: '#/components/responses/StandardError422' }
+        "429": { $ref: '#/components/responses/StandardError429' }
+        "503": { $ref: '#/components/responses/StandardError503' }
+
+  /v1/payments/{id}/events:
+    get:
+      tags: [Payments]
+      summary: Chronological FSM transition timeline for a payment
+      security:
+        - BearerApiKey: []
+      parameters:
+        - $ref: '#/components/parameters/PaymentIdPath'
+      responses:
+        "200":
+          description: Event timeline
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/PaymentEventResponse'
+        "401": { $ref: '#/components/responses/StandardError401' }
+        "404": { $ref: '#/components/responses/StandardError404' }
+
+  /v1/payments/{id}/ledger:
+    get:
+      tags: [Payments]
+      summary: Balanced double-entry ledger postings for a payment
+      security:
+        - BearerApiKey: []
+      parameters:
+        - $ref: '#/components/parameters/PaymentIdPath'
+      responses:
+        "200":
+          description: Ledger transactions and entries
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/LedgerTxnDto'
+        "401": { $ref: '#/components/responses/StandardError401' }
+        "404": { $ref: '#/components/responses/StandardError404' }
+
+  /v1/settlements/run:
+    post:
+      tags: [Settlements]
+      summary: Trigger idempotent T+1 settlement batch
+      security:
+        - BearerApiKey: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SettlementDateRequest'
+      responses:
+        "200":
+          description: Settlement batch results
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/SettlementDto'
+        "400": { $ref: '#/components/responses/StandardError400' }
+        "401": { $ref: '#/components/responses/StandardError401' }
+
+  /v1/settlements:
+    get:
+      tags: [Settlements]
+      summary: List settlement batches and net payouts
+      security:
+        - BearerApiKey: []
+      responses:
+        "200":
+          description: List of settlements
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/SettlementDto'
+        "401": { $ref: '#/components/responses/StandardError401' }
+
+  /v1/reconciliation/run:
+    post:
+      tags: [Reconciliation]
+      summary: Run 3-way reconciliation against acquirer settlement CSV
+      security:
+        - BearerApiKey: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SettlementDateRequest'
+      responses:
+        "200":
+          description: Completed reconciliation run summary
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReconRunDto'
+        "400": { $ref: '#/components/responses/StandardError400' }
+        "401": { $ref: '#/components/responses/StandardError401' }
+
+  /v1/reconciliation/runs:
+    get:
+      tags: [Reconciliation]
+      summary: List reconciliation runs for operational cockpit
+      security:
+        - BearerApiKey: []
+      responses:
+        "200":
+          description: List of reconciliation runs
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ReconRunDto'
+        "401": { $ref: '#/components/responses/StandardError401' }
+
+  /v1/reconciliation/runs/{id}/breaks:
+    get:
+      tags: [Reconciliation]
+      summary: List discrepancies for a reconciliation run
+      security:
+        - BearerApiKey: []
+      parameters:
+        - $ref: '#/components/parameters/PaymentIdPath'
+      responses:
+        "200":
+          description: List of reconciliation breaks
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ReconBreakDto'
+        "401": { $ref: '#/components/responses/StandardError401' }
+        "404": { $ref: '#/components/responses/StandardError404' }
+
+  /v1/reconciliation/breaks/{id}/resolve:
+    post:
+      tags: [Reconciliation]
+      summary: Mark a reconciliation break RESOLVED or WRITTEN_OFF with optional ledger adjustment
+      security:
+        - BearerApiKey: []
+      parameters:
+        - $ref: '#/components/parameters/PaymentIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ResolveBreakRequest'
+      responses:
+        "200":
+          description: Updated break
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReconBreakDto'
+        "400": { $ref: '#/components/responses/StandardError400' }
+        "401": { $ref: '#/components/responses/StandardError401' }
+        "404": { $ref: '#/components/responses/StandardError404' }
+
+  /v1/webhook-endpoints:
+    get:
+      tags: [Webhooks]
+      summary: List registered webhook endpoints for merchant
+      security:
+        - BearerApiKey: []
+      responses:
+        "200":
+          description: List of webhook endpoints
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/WebhookEndpointDto'
+    post:
+      tags: [Webhooks]
+      summary: Register a webhook endpoint
+      security:
+        - BearerApiKey: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateWebhookEndpointRequest'
+      responses:
+        "201":
+          description: Endpoint registered
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebhookEndpointDto'
+        "400": { $ref: '#/components/responses/StandardError400' }
+
+  /v1/webhook-deliveries:
+    get:
+      tags: [Webhooks]
+      summary: List webhook delivery attempts and dead-lettered items
+      security:
+        - BearerApiKey: []
+      responses:
+        "200":
+          description: List of deliveries
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/WebhookDeliveryDto'
+
+  /v1/webhook-deliveries/{id}/replay:
+    post:
+      tags: [Webhooks]
+      summary: Re-enqueue a failed or dead-lettered webhook delivery
+      security:
+        - BearerApiKey: []
+      parameters:
+        - $ref: '#/components/parameters/PaymentIdPath'
+      responses:
+        "202":
+          description: Delivery re-enqueued
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebhookDeliveryDto'
+        "404": { $ref: '#/components/responses/StandardError404' }
+
+  /v1/dev/chaos:
+    post:
+      tags: [Chaos]
+      summary: Dashboard BFF proxy to simulator chaos injection endpoint
+      security:
+        - BearerApiKey: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ChaosConfigRequest'
+      responses:
+        "200":
+          description: Updated chaos configuration
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ChaosConfigRequest'
+
+  # ==================== Internal Gateway -> Core Routes ====================
+
+  /internal/v1/auth/keys/lookup:
+    get:
+      tags: [InternalAuth]
+      summary: Lookup API key metadata by key prefix for gateway authentication
+      parameters:
+        - name: prefix
+          in: query
+          required: true
+          schema:
+            type: string
+            example: sk_test_m01
+      responses:
+        "200":
+          description: Key record found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiKeyLookupResponse'
+        "404": { $ref: '#/components/responses/StandardError404' }
+
+  /internal/v1/payments:
+    post:
+      tags: [InternalPayments]
+      summary: Internal payment create & authorize
+      parameters:
+        - $ref: '#/components/parameters/InternalMerchantIdHeader'
+        - $ref: '#/components/parameters/InternalRequestIdHeader'
+        - $ref: '#/components/parameters/TraceparentHeader'
+        - $ref: '#/components/parameters/InternalIdempotencyKeyHeader'
+        - $ref: '#/components/parameters/InternalRequestHashHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreatePaymentRequest'
+      responses:
+        "201":
+          description: Authorized or auto-captured
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaymentResponse'
+        "202":
+          description: Pending acquirer inquiry
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaymentResponse'
+        "402": { $ref: '#/components/responses/StandardError402' }
+        "409": { $ref: '#/components/responses/StandardError409' }
+        "422": { $ref: '#/components/responses/StandardError422' }
+        "503": { $ref: '#/components/responses/StandardError503' }
+    get:
+      tags: [InternalPayments]
+      summary: Internal keyset-paginated payment list
+      parameters:
+        - $ref: '#/components/parameters/InternalMerchantIdHeader'
+        - $ref: '#/components/parameters/InternalRequestIdHeader'
+        - $ref: '#/components/parameters/TraceparentHeader'
+        - name: status
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/PaymentStatus'
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            default: 50
+        - name: cursor
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Paginated payment list
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaymentListResponse'
+
+  /internal/v1/payments/{id}:
+    get:
+      tags: [InternalPayments]
+      summary: Internal fetch payment by ID
+      parameters:
+        - $ref: '#/components/parameters/PaymentIdPath'
+        - $ref: '#/components/parameters/InternalMerchantIdHeader'
+        - $ref: '#/components/parameters/InternalRequestIdHeader'
+        - $ref: '#/components/parameters/TraceparentHeader'
+      responses:
+        "200":
+          description: Payment found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaymentResponse'
+        "404": { $ref: '#/components/responses/StandardError404' }
+
+  /internal/v1/payments/{id}/capture:
+    post:
+      tags: [InternalPayments]
+      summary: Internal capture payment
+      parameters:
+        - $ref: '#/components/parameters/PaymentIdPath'
+        - $ref: '#/components/parameters/InternalMerchantIdHeader'
+        - $ref: '#/components/parameters/InternalRequestIdHeader'
+        - $ref: '#/components/parameters/TraceparentHeader'
+        - $ref: '#/components/parameters/InternalIdempotencyKeyHeader'
+        - $ref: '#/components/parameters/InternalRequestHashHeader'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CapturePaymentRequest'
+      responses:
+        "200":
+          description: Payment captured
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaymentResponse'
+        "404": { $ref: '#/components/responses/StandardError404' }
+        "409": { $ref: '#/components/responses/StandardError409' }
+        "422": { $ref: '#/components/responses/StandardError422' }
+        "503": { $ref: '#/components/responses/StandardError503' }
+
+  /internal/v1/payments/{id}/void:
+    post:
+      tags: [InternalPayments]
+      summary: Internal void payment
+      parameters:
+        - $ref: '#/components/parameters/PaymentIdPath'
+        - $ref: '#/components/parameters/InternalMerchantIdHeader'
+        - $ref: '#/components/parameters/InternalRequestIdHeader'
+        - $ref: '#/components/parameters/TraceparentHeader'
+        - $ref: '#/components/parameters/InternalIdempotencyKeyHeader'
+        - $ref: '#/components/parameters/InternalRequestHashHeader'
+      responses:
+        "200":
+          description: Payment voided
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaymentResponse'
+        "404": { $ref: '#/components/responses/StandardError404' }
+        "409": { $ref: '#/components/responses/StandardError409' }
+        "422": { $ref: '#/components/responses/StandardError422' }
+        "503": { $ref: '#/components/responses/StandardError503' }
+
+  /internal/v1/payments/{id}/refunds:
+    post:
+      tags: [InternalPayments]
+      summary: Internal refund payment
+      parameters:
+        - $ref: '#/components/parameters/PaymentIdPath'
+        - $ref: '#/components/parameters/InternalMerchantIdHeader'
+        - $ref: '#/components/parameters/InternalRequestIdHeader'
+        - $ref: '#/components/parameters/TraceparentHeader'
+        - $ref: '#/components/parameters/InternalIdempotencyKeyHeader'
+        - $ref: '#/components/parameters/InternalRequestHashHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefundPaymentRequest'
+      responses:
+        "201":
+          description: Refund succeeded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RefundResponse'
+        "402": { $ref: '#/components/responses/StandardError402' }
+        "404": { $ref: '#/components/responses/StandardError404' }
+        "409": { $ref: '#/components/responses/StandardError409' }
+        "422": { $ref: '#/components/responses/StandardError422' }
+        "503": { $ref: '#/components/responses/StandardError503' }
+
+  /internal/v1/payments/{id}/events:
+    get:
+      tags: [InternalPayments]
+      summary: Internal fetch payment event timeline
+      parameters:
+        - $ref: '#/components/parameters/PaymentIdPath'
+        - $ref: '#/components/parameters/InternalMerchantIdHeader'
+        - $ref: '#/components/parameters/InternalRequestIdHeader'
+      responses:
+        "200":
+          description: Event timeline
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/PaymentEventResponse'
+
+  /internal/v1/payments/{id}/ledger:
+    get:
+      tags: [InternalPayments]
+      summary: Internal fetch payment ledger postings
+      parameters:
+        - $ref: '#/components/parameters/PaymentIdPath'
+        - $ref: '#/components/parameters/InternalMerchantIdHeader'
+        - $ref: '#/components/parameters/InternalRequestIdHeader'
+      responses:
+        "200":
+          description: Ledger postings
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/LedgerTxnDto'
+
+  /internal/v1/settlements/run:
+    post:
+      tags: [InternalSettlements]
+      summary: Internal trigger settlement batch
+      parameters:
+        - $ref: '#/components/parameters/InternalMerchantIdHeader'
+        - $ref: '#/components/parameters/InternalRequestIdHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SettlementDateRequest'
+      responses:
+        "200":
+          description: Settlement batches
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/SettlementDto'
+
+  /internal/v1/settlements:
+    get:
+      tags: [InternalSettlements]
+      summary: Internal list settlement batches
+      parameters:
+        - $ref: '#/components/parameters/InternalMerchantIdHeader'
+        - $ref: '#/components/parameters/InternalRequestIdHeader'
+      responses:
+        "200":
+          description: Settlement batches
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/SettlementDto'
+
+  /internal/v1/reconciliation/run:
+    post:
+      tags: [InternalReconciliation]
+      summary: Internal trigger 3-way reconciliation
+      parameters:
+        - $ref: '#/components/parameters/InternalMerchantIdHeader'
+        - $ref: '#/components/parameters/InternalRequestIdHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SettlementDateRequest'
+      responses:
+        "200":
+          description: Reconciliation run
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReconRunDto'
+
+  /internal/v1/reconciliation/runs:
+    get:
+      tags: [InternalReconciliation]
+      summary: Internal list reconciliation runs
+      parameters:
+        - $ref: '#/components/parameters/InternalMerchantIdHeader'
+        - $ref: '#/components/parameters/InternalRequestIdHeader'
+      responses:
+        "200":
+          description: Reconciliation runs
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ReconRunDto'
+
+  /internal/v1/reconciliation/runs/{id}/breaks:
+    get:
+      tags: [InternalReconciliation]
+      summary: Internal list breaks for reconciliation run
+      parameters:
+        - $ref: '#/components/parameters/PaymentIdPath'
+        - $ref: '#/components/parameters/InternalMerchantIdHeader'
+        - $ref: '#/components/parameters/InternalRequestIdHeader'
+      responses:
+        "200":
+          description: Reconciliation breaks
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ReconBreakDto'
+
+  /internal/v1/reconciliation/breaks/{id}/resolve:
+    post:
+      tags: [InternalReconciliation]
+      summary: Internal resolve or write off reconciliation break
+      parameters:
+        - $ref: '#/components/parameters/PaymentIdPath'
+        - $ref: '#/components/parameters/InternalMerchantIdHeader'
+        - $ref: '#/components/parameters/InternalRequestIdHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ResolveBreakRequest'
+      responses:
+        "200":
+          description: Updated break
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReconBreakDto'
+
+  /internal/v1/webhook-endpoints:
+    get:
+      tags: [InternalWebhooks]
+      summary: Internal list webhook endpoints
+      parameters:
+        - $ref: '#/components/parameters/InternalMerchantIdHeader'
+        - $ref: '#/components/parameters/InternalRequestIdHeader'
+      responses:
+        "200":
+          description: Webhook endpoints
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/WebhookEndpointDto'
+    post:
+      tags: [InternalWebhooks]
+      summary: Internal register webhook endpoint
+      parameters:
+        - $ref: '#/components/parameters/InternalMerchantIdHeader'
+        - $ref: '#/components/parameters/InternalRequestIdHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateWebhookEndpointRequest'
+      responses:
+        "201":
+          description: Endpoint registered
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebhookEndpointDto'
+
+  /internal/v1/webhook-deliveries:
+    get:
+      tags: [InternalWebhooks]
+      summary: Internal list webhook deliveries
+      parameters:
+        - $ref: '#/components/parameters/InternalMerchantIdHeader'
+        - $ref: '#/components/parameters/InternalRequestIdHeader'
+      responses:
+        "200":
+          description: Webhook deliveries
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/WebhookDeliveryDto'
+
+  /internal/v1/webhook-deliveries/{id}/replay:
+    post:
+      tags: [InternalWebhooks]
+      summary: Internal replay webhook delivery
+      parameters:
+        - $ref: '#/components/parameters/PaymentIdPath'
+        - $ref: '#/components/parameters/InternalMerchantIdHeader'
+        - $ref: '#/components/parameters/InternalRequestIdHeader'
+      responses:
+        "202":
+          description: Delivery re-enqueued
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebhookDeliveryDto'

@@ -1,0 +1,41 @@
+# OS & Editors
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.idea/
+.vscode/
+*.iml
+
+# Logs & Local Runtime Artifacts
+*.log
+.local-logs/
+logs/
+.pids/
+.env
+.env.local
+
+# Java / Gradle
+core/.gradle/
+core/build/
+.gradle/
+build/
+out/
+*.class
+*.jar
+!core/gradle/wrapper/gradle-wrapper.jar
+
+# Node / TypeScript / Vite
+node_modules/
+simulator/node_modules/
+simulator/dist/
+gateway/node_modules/
+gateway/dist/
+dashboard/node_modules/
+dashboard/dist/
+coverage/
+.vitest/
+
+# Test & Benchmark Outputs (keep committed docs/benchmarks & loadtest/results)
+tmp/
+*.tmp
