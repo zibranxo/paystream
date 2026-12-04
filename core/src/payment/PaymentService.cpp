@@ -63,6 +63,42 @@ ServiceResponse PaymentService::createPayment(
         }
 
         feeBps = payment_repo_.getMerchantFeeBps(tx, merchantId);
+
+        if (idem.reclaimed_payment_id.has_value()) {
+            auto existingPay = payment_repo_.findPaymentByIdTx(tx, *idem.reclaimed_payment_id, merchantId);
+            if (existingPay) {
+                if (existingPay->status == "AUTHORIZED" || existingPay->status == "CAPTURED") {
+                    nlohmann::json body = existingPay->toJson();
+                    payment_repo_.finalizeIdempotencyCompleted(tx, merchantId, idempotencyKey, 201, body);
+                    tx.commit();
+                    return ServiceResponse{201, body, true, std::nullopt};
+                }
+                if (existingPay->status == "FAILED") {
+                    if (existingPay->failure_code.value_or("") == "acquirer_unavailable") {
+                        payment_repo_.deleteIdempotencyKey(tx, merchantId, idempotencyKey);
+                        tx.commit();
+                        auto err = domain::ApiError::acquirerUnavailable(
+                            existingPay->failure_message.value_or("Acquirer unavailable"),
+                            acquirer_.openWaitSec()
+                        );
+                        return ServiceResponse{503, err.toEnvelope(requestId), false, err.retryAfterSec()};
+                    }
+                    auto err = domain::ApiError::cardDeclined(
+                        existingPay->failure_message.value_or("Card declined by acquirer")
+                    );
+                    nlohmann::json errBody = err.toEnvelope(requestId);
+                    payment_repo_.finalizeIdempotencyCompleted(tx, merchantId, idempotencyKey, 402, errBody);
+                    tx.commit();
+                    return ServiceResponse{402, errBody, true, std::nullopt};
+                }
+                // Still PENDING_ACQUIRER: reuse existing paymentId & acquirer_ref without inserting a duplicate row!
+                paymentId = existingPay->id;
+                acquirerRef = existingPay->acquirer_ref;
+                tx.commit();
+                goto call_acquirer_authorize;
+            }
+        }
+
         auto inserted = payment_repo_.insertPendingPayment(tx, paymentId, merchantId, req, acquirerRef);
         payment_repo_.insertPaymentEvent(
             tx,
@@ -77,6 +113,7 @@ ServiceResponse PaymentService::createPayment(
         tx.commit();
     }
 
+call_acquirer_authorize:
     // Outside Tx: Call Acquirer
     auto acqRes = acquirer_.authorize(
         acquirerRef,

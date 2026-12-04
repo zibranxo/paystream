@@ -4,6 +4,7 @@
 #include "db/PgPool.hpp"
 #include "domain/PaymentDtos.hpp"
 #include "domain/PaymentStatus.hpp"
+#include "idempotency/IdempotencyRepository.hpp"
 
 #include <cstdint>
 #include <nlohmann/json.hpp>
@@ -13,11 +14,7 @@
 
 namespace paystream::payment {
 
-struct IdempotencyCheckResult {
-    bool is_replay = false;
-    int replay_status = 200;
-    nlohmann::json replay_body;
-};
+using IdempotencyCheckResult = idempotency::IdempotencyAcquireResult;
 
 struct ReservedRefundPayment {
     domain::PaymentDto payment;
@@ -182,6 +179,9 @@ public:
         db::PooledConn& conn,
         const std::string& paymentId
     );
+
+private:
+    idempotency::IdempotencyRepository idem_repo_;
 };
 
 } // namespace paystream::payment

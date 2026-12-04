@@ -144,6 +144,16 @@ Config Config::fromEnvAndArgs(int argc, char* argv[]) {
     cfg.cb_open_wait_sec = std::max(1, getEnvInt("CB_OPEN_WAIT_SEC", 15));
     cfg.cb_half_open_calls = std::max(1, getEnvInt("CB_HALF_OPEN_CALLS", 5));
 
+    cfg.inquiry_poll_ms = std::max(50, getEnvInt("INQUIRY_POLL_MS", 2000));
+    cfg.outbox_poll_ms = std::max(50, getEnvInt("OUTBOX_POLL_MS", 1000));
+    cfg.webhook_poll_ms = std::max(50, getEnvInt("WEBHOOK_POLL_MS", 1000));
+    cfg.ledger_audit_poll_ms = std::max(100, getEnvInt("LEDGER_AUDIT_POLL_MS", 5000));
+    cfg.webhook_timeout_ms = std::max(100, getEnvInt("WEBHOOK_TIMEOUT_MS", 5000));
+
+    std::string whDelays = getEnvStr("WEBHOOK_RETRY_DELAYS_MS");
+    if (!whDelays.empty()) cfg.webhook_retry_delays_ms = whDelays;
+    cfg.webhook_allow_hosts = getEnvStr("WEBHOOK_ALLOW_HOSTS");
+
     return cfg;
 }
 

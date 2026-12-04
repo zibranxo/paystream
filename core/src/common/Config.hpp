@@ -29,6 +29,14 @@ struct Config {
     int cb_open_wait_sec = 15;
     int cb_half_open_calls = 5;
 
+    int inquiry_poll_ms = 2000;
+    int outbox_poll_ms = 1000;
+    int webhook_poll_ms = 1000;
+    int ledger_audit_poll_ms = 5000;
+    int webhook_timeout_ms = 5000;
+    std::string webhook_retry_delays_ms = "10000,30000,120000,600000,1800000";
+    std::string webhook_allow_hosts;
+
     static Config fromEnvAndArgs(int argc, char* argv[]);
     static std::string resolveMigrationsDir(const std::string& configured);
 };
