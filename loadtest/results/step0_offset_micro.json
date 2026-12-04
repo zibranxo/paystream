@@ -1,0 +1,13 @@
+{
+  "mode": "offset_isolated",
+  "target_rps": 25,
+  "achieved_rps": 24.24,
+  "error_pct": 0,
+  "count": 250,
+  "mean_ms": 355.866,
+  "p50_ms": 337.704,
+  "p95_ms": 503.936,
+  "p99_ms": 575.723,
+  "min_ms": 228.346,
+  "max_ms": 598.29
+}

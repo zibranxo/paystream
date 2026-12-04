@@ -1,0 +1,69 @@
+=== list_offset_5000 ===
+QUERY PLAN                                                                               
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit  (cost=4238.41..4281.63 rows=51 width=291) (actual time=17.599..17.681 rows=51 loops=1)
+   Buffers: shared hit=559
+   ->  Incremental Sort  (cost=1.23..64533.48 rows=76150 width=291) (actual time=1.205..17.477 rows=5051 loops=1)
+         Sort Key: created_at DESC, ((id)::text) DESC
+         Presorted Key: created_at
+         Full-sort Groups: 158  Sort Method: quicksort  Average Memory: 41kB  Peak Memory: 41kB
+         Buffers: shared hit=559
+         ->  Index Scan using idx_payments_merchant_status_cover on payments  (cost=0.42..61106.73 rows=76150 width=291) (actual time=1.002..14.758 rows=5052 loops=1)
+               Index Cond: ((merchant_id = '01900000-0000-7000-8000-000000000001'::uuid) AND (status = 'CAPTURED'::text))
+               Buffers: shared hit=550
+ Planning:
+   Buffers: shared hit=267
+ Planning Time: 6.361 ms
+ Execution Time: 17.755 ms
+(14 rows)
+
+=== list_keyset_cursor_at_5000 ===
+QUERY PLAN                                                                                                                             
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit  (cost=1.29..47.27 rows=51 width=291) (actual time=1.628..1.689 rows=51 loops=1)
+   Buffers: shared hit=18
+   ->  Incremental Sort  (cost=1.29..63877.76 rows=70853 width=291) (actual time=1.623..1.679 rows=51 loops=1)
+         Sort Key: created_at DESC, ((id)::text) DESC
+         Presorted Key: created_at
+         Full-sort Groups: 2  Sort Method: quicksort  Average Memory: 41kB  Peak Memory: 41kB
+         Buffers: shared hit=18
+         ->  Index Scan using idx_payments_merchant_status_cover on payments  (cost=0.42..60689.37 rows=70853 width=291) (actual time=1.381..1.536 rows=52 loops=1)
+               Index Cond: ((merchant_id = '01900000-0000-7000-8000-000000000001'::uuid) AND (status = 'CAPTURED'::text) AND (ROW(created_at, id) < ROW('2026-11-06 20:31:28.992+05:30'::timestamp with time zone, '01a1b161-0928-7000-8000-000000071eb3'::uuid)))
+               Buffers: shared hit=9
+ Planning:
+   Buffers: shared hit=266
+ Planning Time: 7.307 ms
+ Execution Time: 1.860 ms
+(14 rows)
+
+=== list_keyset_page1 ===
+QUERY PLAN                                                                             
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit  (cost=1.23..44.45 rows=51 width=291) (actual time=1.047..1.110 rows=51 loops=1)
+   Buffers: shared hit=19
+   ->  Incremental Sort  (cost=1.23..64533.48 rows=76150 width=291) (actual time=1.045..1.104 rows=51 loops=1)
+         Sort Key: created_at DESC, ((id)::text) DESC
+         Presorted Key: created_at
+         Full-sort Groups: 2  Sort Method: quicksort  Average Memory: 41kB  Peak Memory: 41kB
+         Buffers: shared hit=19
+         ->  Index Scan using idx_payments_merchant_status_cover on payments  (cost=0.42..61106.73 rows=76150 width=291) (actual time=0.865..1.012 rows=52 loops=1)
+               Index Cond: ((merchant_id = '01900000-0000-7000-8000-000000000001'::uuid) AND (status = 'CAPTURED'::text))
+               Buffers: shared hit=10
+ Planning:
+   Buffers: shared hit=267
+ Planning Time: 7.712 ms
+ Execution Time: 1.172 ms
+(14 rows)
+
+=== get_payment_by_id ===
+QUERY PLAN                                                        
+--------------------------------------------------------------------------------------------------------------------------
+ Index Scan using payments_pkey on payments  (cost=0.42..8.47 rows=1 width=283) (actual time=1.573..1.577 rows=1 loops=1)
+   Index Cond: (id = '01a22ee6-b000-7000-8000-00000007a120'::uuid)
+   Filter: (merchant_id = '01900000-0000-7000-8000-000000000001'::uuid)
+   Buffers: shared hit=4
+ Planning:
+   Buffers: shared hit=244
+ Planning Time: 6.900 ms
+ Execution Time: 1.657 ms
+(8 rows)

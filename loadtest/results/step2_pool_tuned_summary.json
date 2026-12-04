@@ -1,0 +1,124 @@
+{
+  "timestamp_utc": "2026-12-04T16:57:38.498Z",
+  "step": "step2_pool_tuned",
+  "config": {
+    "rate_rps": 200,
+    "warmup_sec": 10,
+    "duration_sec": 30,
+    "list_target": "gateway",
+    "list_offset": 5000,
+    "sample_pool_size": 200,
+    "redis_mode": "fallback"
+  },
+  "warmup": {
+    "phase": "warmup",
+    "target_rps": 200,
+    "achieved_rps": 199.89,
+    "duration_sec": 10.01,
+    "total_requests": 2000,
+    "dropped_overload": 0,
+    "error_count": 0,
+    "error_pct": 0,
+    "cache_hits": 0,
+    "cache_misses": 1400,
+    "cache_hit_pct": 0,
+    "status_counts": {
+      "200": 1900,
+      "201": 100
+    },
+    "overall": {
+      "count": 2000,
+      "mean_ms": 6.942,
+      "p50_ms": 4.13,
+      "p95_ms": 19.175,
+      "p99_ms": 76.773,
+      "min_ms": 2.16,
+      "max_ms": 166.661
+    },
+    "by_operation": {
+      "get_payment": {
+        "count": 1400,
+        "mean_ms": 5.668,
+        "p50_ms": 3.609,
+        "p95_ms": 6.734,
+        "p99_ms": 89.405,
+        "min_ms": 2.16,
+        "max_ms": 166.661
+      },
+      "list_payments": {
+        "count": 500,
+        "mean_ms": 7.985,
+        "p50_ms": 6.364,
+        "p95_ms": 10.614,
+        "p99_ms": 58.592,
+        "min_ms": 4.072,
+        "max_ms": 119.915
+      },
+      "create_payment": {
+        "count": 100,
+        "mean_ms": 19.565,
+        "p50_ms": 19.175,
+        "p95_ms": 28.567,
+        "p99_ms": 61.57,
+        "min_ms": 9.155,
+        "max_ms": 113.603
+      }
+    }
+  },
+  "measurement": {
+    "phase": "measure",
+    "target_rps": 200,
+    "achieved_rps": 199.9,
+    "duration_sec": 30.01,
+    "total_requests": 6000,
+    "dropped_overload": 0,
+    "error_count": 0,
+    "error_pct": 0,
+    "cache_hits": 0,
+    "cache_misses": 4200,
+    "cache_hit_pct": 0,
+    "status_counts": {
+      "200": 5700,
+      "201": 300
+    },
+    "overall": {
+      "count": 6000,
+      "mean_ms": 4.318,
+      "p50_ms": 3.288,
+      "p95_ms": 9.675,
+      "p99_ms": 22.038,
+      "min_ms": 1.79,
+      "max_ms": 36.875
+    },
+    "by_operation": {
+      "get_payment": {
+        "count": 4200,
+        "mean_ms": 3.119,
+        "p50_ms": 2.858,
+        "p95_ms": 4.825,
+        "p99_ms": 7.281,
+        "min_ms": 1.79,
+        "max_ms": 18.572
+      },
+      "list_payments": {
+        "count": 1500,
+        "mean_ms": 5.378,
+        "p50_ms": 5.033,
+        "p95_ms": 8.288,
+        "p99_ms": 11.732,
+        "min_ms": 3.32,
+        "max_ms": 17.446
+      },
+      "create_payment": {
+        "count": 300,
+        "mean_ms": 15.803,
+        "p50_ms": 13.271,
+        "p95_ms": 24.199,
+        "p99_ms": 27.903,
+        "min_ms": 8.272,
+        "max_ms": 36.875
+      }
+    }
+  },
+  "list_micro": null
+}
