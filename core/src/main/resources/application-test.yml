@@ -1,0 +1,13 @@
+spring:
+  datasource:
+    url: ${PAYSTREAM_TEST_DB_URL:jdbc:postgresql://127.0.0.1:5432/paystream_test}
+    username: ${PAYSTREAM_TEST_DB_USERNAME:paystream}
+    password: ${PAYSTREAM_TEST_DB_PASSWORD:paystream}
+  flyway:
+    locations: classpath:db/migration,classpath:db/migration-opt,classpath:db/migration-dev
+    out-of-order: true
+    clean-disabled: false
+
+paystream:
+  worker:
+    enabled: false

@@ -1,0 +1,46 @@
+-- Dev & local seed data: 2 test merchants, SHA-256 hashed API keys, and pre-provisioned ledger accounts
+
+INSERT INTO merchants (id, name, fee_bps, currency)
+VALUES
+    ('01900000-0000-7000-8000-000000000001', 'Alpha Commerce', 200, 'INR'),
+    ('01900000-0000-7000-8000-000000000002', 'Beta Retail', 250, 'USD')
+ON CONFLICT (id) DO NOTHING;
+
+-- Token 1: sk_test_m01_alpha_secret_12345 (SHA-256 = f852d7f9021c38300bea27ae848faec413441eed38154ad2feae90f099ffd414)
+-- Token 2: sk_test_m02_beta_secret_67890  (SHA-256 = 649cc8e79374b36639c891391c5db84d3f046d515d05c0a5692e90acd7b67a5f)
+INSERT INTO api_keys (id, merchant_id, key_prefix, key_hash, mode, rate_limit_rps, burst_capacity)
+VALUES
+    (
+        '01900000-0000-7000-8001-000000000001',
+        '01900000-0000-7000-8000-000000000001',
+        'sk_test_m01',
+        'f852d7f9021c38300bea27ae848faec413441eed38154ad2feae90f099ffd414',
+        'TEST',
+        50,
+        100
+    ),
+    (
+        '01900000-0000-7000-8001-000000000002',
+        '01900000-0000-7000-8000-000000000002',
+        'sk_test_m02',
+        '649cc8e79374b36639c891391c5db84d3f046d515d05c0a5692e90acd7b67a5f',
+        'TEST',
+        20,
+        40
+    )
+ON CONFLICT (key_prefix) DO NOTHING;
+
+-- Pre-provision platform & merchant ledger accounts for INR and USD
+INSERT INTO ledger_accounts (code, account_type, merchant_id, currency)
+VALUES
+    ('ASSET:ACQUIRER_RECEIVABLE:INR', 'ASSET', NULL, 'INR'),
+    ('ASSET:PLATFORM_BANK_CASH:INR', 'ASSET', NULL, 'INR'),
+    ('REVENUE:PLATFORM_FEES:INR', 'REVENUE', NULL, 'INR'),
+    ('ASSET:ACQUIRER_RECEIVABLE:USD', 'ASSET', NULL, 'USD'),
+    ('ASSET:PLATFORM_BANK_CASH:USD', 'ASSET', NULL, 'USD'),
+    ('REVENUE:PLATFORM_FEES:USD', 'REVENUE', NULL, 'USD'),
+    ('LIABILITY:MERCHANT_PAYABLE:01900000-0000-7000-8000-000000000001:INR', 'LIABILITY', '01900000-0000-7000-8000-000000000001', 'INR'),
+    ('LIABILITY:MERCHANT_PAYABLE:01900000-0000-7000-8000-000000000001:USD', 'LIABILITY', '01900000-0000-7000-8000-000000000001', 'USD'),
+    ('LIABILITY:MERCHANT_PAYABLE:01900000-0000-7000-8000-000000000002:INR', 'LIABILITY', '01900000-0000-7000-8000-000000000002', 'INR'),
+    ('LIABILITY:MERCHANT_PAYABLE:01900000-0000-7000-8000-000000000002:USD', 'LIABILITY', '01900000-0000-7000-8000-000000000002', 'USD')
+ON CONFLICT (code) DO NOTHING;
