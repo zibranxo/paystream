@@ -317,9 +317,22 @@ async function testIdempotencyStormMismatchAndCacheFlush() {
   assert.equal(mismatchRes.status, 422, `Expected 422 on payload mismatch, got ${mismatchRes.status}`);
   assert.equal(mismatchRes.json?.error?.code, 'idempotency_key_reuse');
 
-  // Flush gateway Tier-1 cache -> replay must come from Postgres Tier-2 without new charge
+  // Flush gateway Tier-1 cache -> verify mismatched payload (422) does NOT poison Tier-1 against valid retry
   await flushGatewayCache();
 
+  const postFlushMismatch = await httpRequest(`${CONFIG.gatewayUrl}/v1/payments`, {
+    method: 'POST',
+    headers: gwHeaders(CONFIG.alphaKey, { 'Idempotency-Key': idemKey }),
+    body: { ...payload, amount_minor: 20000 },
+  });
+  assert.equal(
+    postFlushMismatch.status,
+    422,
+    `Expected 422 on post-flush payload mismatch, got ${postFlushMismatch.status}`
+  );
+  assert.equal(postFlushMismatch.json?.error?.code, 'idempotency_key_reuse');
+
+  // Replay original valid payload after post-flush 422 -> must replay 201 from Postgres Tier-2 without new charge
   const tier2Replay = await httpRequest(`${CONFIG.gatewayUrl}/v1/payments`, {
     method: 'POST',
     headers: gwHeaders(CONFIG.alphaKey, { 'Idempotency-Key': idemKey }),
@@ -415,7 +428,9 @@ async function testConcurrentCaptureAndRefundCeiling() {
     assert.equal(r.json?.error?.code, 'invalid_state_transition');
   }
 
-  // Warm gateway status cache to prove refund invalidates stale CAPTURED entry
+  // Reset rate-limit bucket, then warm gateway status cache to prove refund invalidates stale CAPTURED entry
+  await flushGatewayCache();
+
   const warmGet1 = await httpRequest(`${CONFIG.gatewayUrl}/v1/payments/${paymentId}`, {
     headers: gwHeaders(CONFIG.alphaKey),
   });
@@ -427,6 +442,9 @@ async function testConcurrentCaptureAndRefundCeiling() {
   });
   assert.equal(warmGet2.status, 200);
   assert.equal(warmGet2.headers.get('x-cache'), 'HIT', 'Expected status cache HIT before refunds');
+
+  // Allow 2 tokens consumed by warm GETs to refill (50 rps -> ~7 tokens in 150ms) so all 100 parallel refunds fit in burst=100
+  await sleep(150);
 
   // 100 parallel 1-minor refunds on 50 -> 50x 201, 50x 422 amount_exceeds_limit
   const refundResults = await Promise.all(
@@ -459,6 +477,9 @@ async function testConcurrentCaptureAndRefundCeiling() {
     assert.equal(r.json?.error?.code, 'amount_exceeds_limit');
   }
 
+  // Wait briefly for rate-limit refill (without flushing cache!) so GET proves refund invalidated pay:v1 cache
+  await sleep(150);
+
   // Verify GET /v1/payments/{id} reflects REFUNDED & refunded_minor === 50 (cache invalidated!)
   const finalGet = await httpRequest(`${CONFIG.gatewayUrl}/v1/payments/${paymentId}`, {
     headers: gwHeaders(CONFIG.alphaKey),
@@ -485,6 +506,8 @@ async function testConcurrentCaptureAndRefundCeiling() {
       .reduce((acc, e) => acc + e.amount_minor, 0);
     assert.equal(debits, credits, `Unbalanced ledger txn ${txn.id}`);
   }
+
+  await flushGatewayCache();
 }
 
 async function testTimeoutRecovery() {
@@ -1053,13 +1076,15 @@ async function testCircuitBreakerChaosAndRecovery() {
 
   const metricsRes = await httpRequest(`${CONFIG.coreApiUrl}/metrics`);
   assert.equal(metricsRes.status, 200);
-  if (metricsRes.text.includes('paystream_circuitbreaker_state')) {
-    assert.match(
-      metricsRes.text,
-      /paystream_circuitbreaker_state\{[^}]*state="closed"[^}]*\}\s+1(\.0+)?/,
-      'Expected paystream_circuitbreaker_state{state="closed"} == 1 after recovery'
-    );
-  }
+  assert.ok(
+    metricsRes.text.includes('paystream_circuitbreaker_state'),
+    'Expected paystream_circuitbreaker_state metric in /metrics output'
+  );
+  assert.match(
+    metricsRes.text,
+    /paystream_circuitbreaker_state\{[^}]*state="closed"[^}]*\}\s+1(\.0+)?/,
+    'Expected paystream_circuitbreaker_state{state="closed"} == 1 after recovery'
+  );
 }
 
 async function testGlobalLedgerBalance() {

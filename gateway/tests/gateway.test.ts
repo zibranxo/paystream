@@ -20,11 +20,33 @@ interface MockCoreState {
   paymentVersion: number;
   paymentStatus: string;
   getPaymentCalls: number;
+  postPaymentCalls: number;
+  refundCalls: number;
+  idempotencyStore: Map<string, { hash: string; status: number; body: unknown }>;
+}
+
+function readJsonBody(req: http.IncomingMessage): Promise<Record<string, unknown>> {
+  return new Promise((resolve) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (c: Buffer) => chunks.push(c));
+    req.on('end', () => {
+      const text = Buffer.concat(chunks).toString('utf8');
+      if (!text) {
+        resolve({});
+        return;
+      }
+      try {
+        resolve(JSON.parse(text) as Record<string, unknown>);
+      } catch {
+        resolve({});
+      }
+    });
+  });
 }
 
 function startMockCore(state: MockCoreState): Promise<{ url: string; close: () => Promise<void> }> {
   return new Promise((resolve, reject) => {
-    const server = http.createServer((req, res) => {
+    const server = http.createServer(async (req, res) => {
       const url = new URL(req.url ?? '/', 'http://127.0.0.1');
       if (req.method === 'GET' && url.pathname === '/internal/v1/auth/keys/lookup') {
         res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -47,6 +69,52 @@ function startMockCore(state: MockCoreState): Promise<{ url: string; close: () =
       if (req.method === 'GET' && url.pathname === '/internal/v1/payments') {
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ data: [], next_cursor: null, has_more: false }));
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/internal/v1/payments') {
+        state.postPaymentCalls += 1;
+        const body = await readJsonBody(req);
+        const idemKey = String(req.headers['x-idempotency-key'] ?? '');
+        const reqHash = String(req.headers['x-request-hash'] ?? '');
+        const existing = state.idempotencyStore.get(idemKey);
+        if (existing) {
+          if (existing.hash !== reqHash) {
+            res.writeHead(422, { 'Content-Type': 'application/json', 'X-Idempotent-Replay': 'false' });
+            res.end(
+              JSON.stringify({
+                error: {
+                  type: 'invalid_request',
+                  code: 'idempotency_key_reuse',
+                  message: 'Idempotency-Key reused with different payload.',
+                  request_id: 'req_core_reuse',
+                },
+              })
+            );
+            return;
+          }
+          res.writeHead(existing.status, { 'Content-Type': 'application/json', 'X-Idempotent-Replay': 'true' });
+          res.end(JSON.stringify(existing.body));
+          return;
+        }
+        const created = {
+          id: TEST_PAYMENT_ID,
+          merchant_id: TEST_MERCHANT_ID,
+          order_reference: body.order_reference ?? 'ord_1',
+          amount_minor: body.amount_minor ?? 10000,
+          captured_minor: 0,
+          refunded_minor: 0,
+          currency: body.currency ?? 'INR',
+          capture_method: body.capture_method ?? 'MANUAL',
+          status: 'AUTHORIZED',
+          acquirer_ref: 'acq_1',
+          version: 1,
+          created_at: '2026-12-04T00:00:00Z',
+          updated_at: '2026-12-04T00:00:00Z',
+        };
+        state.idempotencyStore.set(idemKey, { hash: reqHash, status: 201, body: created });
+        res.writeHead(201, { 'Content-Type': 'application/json', 'X-Idempotent-Replay': 'false' });
+        res.end(JSON.stringify(created));
         return;
       }
 
@@ -74,6 +142,22 @@ function startMockCore(state: MockCoreState): Promise<{ url: string; close: () =
       }
 
       if (req.method === 'POST' && url.pathname === `/internal/v1/payments/${TEST_PAYMENT_ID}/refunds`) {
+        state.refundCalls += 1;
+        const body = await readJsonBody(req);
+        if (Number(body.amount_minor) > 10000) {
+          res.writeHead(422, { 'Content-Type': 'application/json', 'X-Idempotent-Replay': 'false' });
+          res.end(
+            JSON.stringify({
+              error: {
+                type: 'invalid_request',
+                code: 'amount_exceeds_limit',
+                message: 'Refund exceeds remaining captured amount.',
+                request_id: 'req_core_limit',
+              },
+            })
+          );
+          return;
+        }
         state.paymentStatus = 'REFUNDED';
         state.paymentVersion += 1;
         res.writeHead(201, { 'Content-Type': 'application/json' });
@@ -174,6 +258,9 @@ describe('Gateway integration with InMemoryRedisGatewayClient & fallback', () =>
     paymentVersion: 2,
     paymentStatus: 'CAPTURED',
     getPaymentCalls: 0,
+    postPaymentCalls: 0,
+    refundCalls: 0,
+    idempotencyStore: new Map(),
   };
   let mockCore: { url: string; close: () => Promise<void> };
   let gw: GatewayAppContext;
@@ -192,6 +279,9 @@ describe('Gateway integration with InMemoryRedisGatewayClient & fallback', () =>
     mockState.paymentVersion = 2;
     mockState.paymentStatus = 'CAPTURED';
     mockState.getPaymentCalls = 0;
+    mockState.postPaymentCalls = 0;
+    mockState.refundCalls = 0;
+    mockState.idempotencyStore.clear();
 
     if (gw) {
       await gw.close();
@@ -333,5 +423,75 @@ describe('Gateway integration with InMemoryRedisGatewayClient & fallback', () =>
     } finally {
       await fallbackGw.close();
     }
+  });
+
+  it('does not poison Tier-1 cache on 422 idempotency_key_reuse after Redis flush, while caching 422 amount_exceeds_limit', async () => {
+    mockState.burstCapacity = 50;
+    const payloadP1 = {
+      order_reference: 'ord_reuse_guard',
+      amount_minor: 10000,
+      currency: 'INR',
+      capture_method: 'MANUAL',
+      payment_token: 'tok_approve',
+    };
+    const payloadP2 = {
+      ...payloadP1,
+      amount_minor: 20000,
+    };
+
+    // 1. Create original payment with K1 + P1
+    const first = await request(gw.app)
+      .post('/v1/payments')
+      .set('Authorization', `Bearer ${TEST_API_KEY}`)
+      .set('Idempotency-Key', 'K1_poison_test')
+      .send(payloadP1);
+    expect(first.status).toBe(201);
+    expect(mockState.postPaymentCalls).toBe(1);
+
+    // 2. Flush Tier-1 Redis cache so Postgres Tier-2 holds K1 -> P1
+    await gw.redis.flushAll();
+
+    // 3. Send K1 with mismatched payload P2 -> Core returns 422 idempotency_key_reuse;
+    //    Gateway MUST delete Tier-1 key rather than caching P2's hash as COMPLETED.
+    const mismatch = await request(gw.app)
+      .post('/v1/payments')
+      .set('Authorization', `Bearer ${TEST_API_KEY}`)
+      .set('Idempotency-Key', 'K1_poison_test')
+      .send(payloadP2);
+    expect(mismatch.status).toBe(422);
+    expect(mismatch.body.error.code).toBe('idempotency_key_reuse');
+    expect(mockState.postPaymentCalls).toBe(2);
+    expect(await gw.redis.get(`idem:${TEST_MERCHANT_ID}:K1_poison_test`)).toBeNull();
+
+    // 4. Retry original payload P1 with K1 -> forwards to Core and replays 201 cleanly
+    const retryP1 = await request(gw.app)
+      .post('/v1/payments')
+      .set('Authorization', `Bearer ${TEST_API_KEY}`)
+      .set('Idempotency-Key', 'K1_poison_test')
+      .send(payloadP1);
+    expect(retryP1.status).toBe(201);
+    expect(retryP1.headers['x-idempotent-replay']).toBe('true');
+    expect(retryP1.body.id).toBe(TEST_PAYMENT_ID);
+    expect(mockState.postPaymentCalls).toBe(3);
+
+    // 5. Contrast: 422 amount_exceeds_limit IS cached as COMPLETED in Tier-1 Redis
+    const limit1 = await request(gw.app)
+      .post(`/v1/payments/${TEST_PAYMENT_ID}/refunds`)
+      .set('Authorization', `Bearer ${TEST_API_KEY}`)
+      .set('Idempotency-Key', 'K2_amount_limit')
+      .send({ amount_minor: 99999, reason: 'too_much' });
+    expect(limit1.status).toBe(422);
+    expect(limit1.body.error.code).toBe('amount_exceeds_limit');
+    expect(mockState.refundCalls).toBe(1);
+
+    const limit2 = await request(gw.app)
+      .post(`/v1/payments/${TEST_PAYMENT_ID}/refunds`)
+      .set('Authorization', `Bearer ${TEST_API_KEY}`)
+      .set('Idempotency-Key', 'K2_amount_limit')
+      .send({ amount_minor: 99999, reason: 'too_much' });
+    expect(limit2.status).toBe(422);
+    expect(limit2.headers['x-idempotent-replay']).toBe('true');
+    expect(limit2.body.error.code).toBe('amount_exceeds_limit');
+    expect(mockState.refundCalls).toBe(1);
   });
 });

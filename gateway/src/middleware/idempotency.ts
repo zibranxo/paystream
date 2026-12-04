@@ -108,7 +108,13 @@ export class IdempotencyMiddleware {
           req.idempotencyFinalizer = async (status: number, body: unknown) => {
             if (!this.redis.isAvailable()) return;
             try {
-              if ((status >= 200 && status < 300) || status === 402 || status === 422) {
+              const errorCode =
+                body && typeof body === 'object' && 'error' in body
+                  ? (body as { error?: { code?: unknown } }).error?.code
+                  : undefined;
+              const isReuseMismatch = status === 422 && errorCode === 'idempotency_key_reuse';
+
+              if (!isReuseMismatch && ((status >= 200 && status < 300) || status === 402 || status === 422)) {
                 const completedPayload = JSON.stringify({
                   state: 'COMPLETED',
                   hash: requestHash,

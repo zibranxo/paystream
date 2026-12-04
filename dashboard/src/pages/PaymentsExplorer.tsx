@@ -28,7 +28,7 @@ const PAYMENT_STATUSES: Array<PaymentStatus | ''> = [
 ];
 
 const MAGIC_TOKENS: Array<{ value: MagicToken; label: string }> = [
-  { value: 'tok_approve', label: 'tok_approve (50ms -> APPROVED)' },
+  { value: 'tok_approve', label: 'tok_approve (0ms -> APPROVED)' },
   { value: 'tok_decline_funds', label: 'tok_decline_funds (402 insufficient_funds)' },
   { value: 'tok_decline_generic', label: 'tok_decline_generic (402 do_not_honor)' },
   { value: 'tok_slow_3s', label: 'tok_slow_3s (3000ms -> timeout/slow)' },
