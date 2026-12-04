@@ -1,0 +1,160 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: paystream-postgres
+    environment:
+      POSTGRES_USER: paystream
+      POSTGRES_PASSWORD: paystream
+      POSTGRES_DB: paystream
+    ports:
+      - "5432:5432"
+    command:
+      - "postgres"
+      - "-c"
+      - "shared_preload_libraries=pg_stat_statements"
+      - "-c"
+      - "max_connections=200"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U paystream -d paystream"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: paystream-redis
+    ports:
+      - "6379:6379"
+    command: ["redis-server", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  simulator:
+    build:
+      context: ./simulator
+    container_name: paystream-simulator
+    environment:
+      PORT: "4001"
+    ports:
+      - "4001:4001"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:4001/readyz"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  core-api:
+    build:
+      context: ./core
+    container_name: paystream-core-api
+    depends_on:
+      postgres:
+        condition: service_healthy
+      simulator:
+        condition: service_healthy
+    environment:
+      SPRING_PROFILES_ACTIVE: api
+      SERVER_PORT: "8080"
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/paystream
+      SPRING_DATASOURCE_USERNAME: paystream
+      SPRING_DATASOURCE_PASSWORD: paystream
+      ACQUIRER_BASE_URL: http://simulator:4001
+    ports:
+      - "8080:8080"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8080/readyz"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+
+  core-worker:
+    build:
+      context: ./core
+    container_name: paystream-core-worker
+    depends_on:
+      postgres:
+        condition: service_healthy
+      core-api:
+        condition: service_healthy
+      simulator:
+        condition: service_healthy
+    environment:
+      SPRING_PROFILES_ACTIVE: worker
+      SERVER_PORT: "8081"
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/paystream
+      SPRING_DATASOURCE_USERNAME: paystream
+      SPRING_DATASOURCE_PASSWORD: paystream
+      ACQUIRER_BASE_URL: http://simulator:4001
+      WEBHOOK_ALLOW_HOSTS: webhook-receiver,host.docker.internal
+    ports:
+      - "8081:8081"
+
+  gateway:
+    build:
+      context: ./gateway
+    container_name: paystream-gateway
+    depends_on:
+      redis:
+        condition: service_healthy
+      core-api:
+        condition: service_healthy
+      simulator:
+        condition: service_healthy
+    environment:
+      PORT: "3000"
+      CORE_BASE_URL: http://core-api:8080
+      SIMULATOR_BASE_URL: http://simulator:4001
+      REDIS_URL: redis://redis:6379
+      CORS_ORIGIN: http://localhost:5173
+    ports:
+      - "3000:3000"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:3000/readyz"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  dashboard:
+    build:
+      context: ./dashboard
+    container_name: paystream-dashboard
+    depends_on:
+      gateway:
+        condition: service_healthy
+    environment:
+      VITE_GATEWAY_URL: http://localhost:3000
+      VITE_API_KEY: sk_test_m01_alpha_secret_12345
+    ports:
+      - "5173:5173"
+
+  prometheus:
+    image: prom/prometheus:v2.54.1
+    container_name: paystream-prometheus
+    volumes:
+      - ./ops/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./ops/prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
+    ports:
+      - "9090:9090"
+
+  grafana:
+    image: grafana/grafana:11.2.2
+    container_name: paystream-grafana
+    depends_on:
+      - prometheus
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+    volumes:
+      - ./ops/grafana/provisioning:/etc/grafana/provisioning:ro
+    ports:
+      - "3001:3000"
+
+volumes:
+  pgdata:
