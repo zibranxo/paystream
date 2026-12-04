@@ -15,15 +15,16 @@ logs/
 .env
 .env.local
 
-# Java / Gradle
-core/.gradle/
+# C++ / CMake
 core/build/
-.gradle/
 build/
 out/
-*.class
-*.jar
-!core/gradle/wrapper/gradle-wrapper.jar
+*.exe
+*.obj
+*.o
+*.a
+*.lib
+*.dll
 
 # Node / TypeScript / Vite
 node_modules/

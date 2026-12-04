@@ -5,8 +5,12 @@ param(
 $ErrorActionPreference = "Stop"
 
 $RootDir = Split-Path -Parent $PSScriptRoot
-if (-not $env:JAVA_HOME) {
-    $env:JAVA_HOME = "C:\Program Files\Java\jdk-23"
+$PgBin = "C:\Program Files\PostgreSQL\17\bin"
+$MingwBin = "C:\msys64\mingw64\bin"
+foreach ($dir in @($PgBin, $MingwBin)) {
+    if ((Test-Path $dir) -and ($env:PATH -notlike "*$dir*")) {
+        $env:PATH = "$dir;$env:PATH"
+    }
 }
 
 $LogDir = Join-Path $RootDir ".local-logs"
@@ -82,31 +86,33 @@ if (Test-Path $SimEntry) {
     Write-Host "[2/5] simulator/src/index.ts not yet implemented; skipping."
 }
 
-# Start Core API & Worker if bootJar exists or build it
+# Build and start C++ Core API & Worker if core/CMakeLists.txt exists
 $CoreDir = Join-Path $RootDir "core"
-$Gradlew = Join-Path $CoreDir "gradlew.bat"
-$BootJar = Get-ChildItem -Path (Join-Path $CoreDir "build\libs") -Filter "*.jar" -ErrorAction SilentlyContinue | Where-Object { $_.Name -notlike "*-plain.jar" } | Select-Object -First 1
-if (-not $BootJar -and (Test-Path $Gradlew)) {
-    Write-Host "[3/5] Building core bootJar..."
-    Push-Location $CoreDir
-    try {
-        & $Gradlew bootJar --no-daemon
-        if ($LASTEXITCODE -ne 0) { throw "gradlew bootJar failed" }
-    } finally {
-        Pop-Location
-    }
-    $BootJar = Get-ChildItem -Path (Join-Path $CoreDir "build\libs") -Filter "*.jar" -ErrorAction SilentlyContinue | Where-Object { $_.Name -notlike "*-plain.jar" } | Select-Object -First 1
+$CoreBuildDir = Join-Path $CoreDir "build"
+$CoreExe = Join-Path $CoreBuildDir "paystream_core.exe"
+$CoreCMake = Join-Path $CoreDir "CMakeLists.txt"
+
+if (-not (Test-Path $CoreExe) -and (Test-Path $CoreCMake)) {
+    Write-Host "[3/5] Configuring and building C++ core (paystream_core.exe)..."
+    & cmake -S $CoreDir -B $CoreBuildDir -G "MSYS Makefiles" `
+        -DCMAKE_MAKE_PROGRAM="C:/msys64/usr/bin/make.exe" `
+        -DCMAKE_CXX_COMPILER="C:/msys64/mingw64/bin/g++.exe" `
+        -DCMAKE_BUILD_TYPE=Release
+    if ($LASTEXITCODE -ne 0) { throw "cmake configure failed" }
+    & cmake --build $CoreBuildDir -j
+    if ($LASTEXITCODE -ne 0) { throw "cmake build failed" }
 }
 
-if ($BootJar) {
-    $JavaExe = Join-Path $env:JAVA_HOME "bin\java.exe"
+if (Test-Path $CoreExe) {
     Write-Host "[3/5] Starting core-api on :8080..."
-    Start-ManagedProcess -Name "core-api" -FilePath $JavaExe -ArgumentList @("-jar", "`"$($BootJar.FullName)`"", "--spring.profiles.active=api") -WorkingDirectory $CoreDir
+    Start-ManagedProcess -Name "core-api" -FilePath $CoreExe -ArgumentList @("--mode", "api", "--port", "8080") -WorkingDirectory $RootDir
     Wait-ForHttp -Name "core-api" -Url "http://127.0.0.1:8080/readyz" -TimeoutSeconds 60
 
     Write-Host "[4/5] Starting core-worker on :8081..."
-    Start-ManagedProcess -Name "core-worker" -FilePath $JavaExe -ArgumentList @("-jar", "`"$($BootJar.FullName)`"", "--spring.profiles.active=worker") -WorkingDirectory $CoreDir
+    Start-ManagedProcess -Name "core-worker" -FilePath $CoreExe -ArgumentList @("--mode", "worker", "--port", "8081") -WorkingDirectory $RootDir
     Wait-ForHttp -Name "core-worker" -Url "http://127.0.0.1:8081/readyz" -TimeoutSeconds 60
+} else {
+    Write-Host "[3/5] core/build/paystream_core.exe not yet built; skipping."
 }
 
 # Start Gateway if entrypoint exists

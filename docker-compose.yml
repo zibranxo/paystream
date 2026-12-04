@@ -57,13 +57,15 @@ services:
         condition: service_healthy
       simulator:
         condition: service_healthy
+    command: ["--mode", "api", "--port", "8080"]
     environment:
-      SPRING_PROFILES_ACTIVE: api
-      SERVER_PORT: "8080"
-      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/paystream
-      SPRING_DATASOURCE_USERNAME: paystream
-      SPRING_DATASOURCE_PASSWORD: paystream
+      PAYSTREAM_MODE: api
+      PORT: "8080"
+      DATABASE_URL: postgresql://paystream:paystream@postgres:5432/paystream
+      MIGRATIONS_DIR: /app/db/migrations
       ACQUIRER_BASE_URL: http://simulator:4001
+    volumes:
+      - ./db/migrations:/app/db/migrations:ro
     ports:
       - "8080:8080"
     healthcheck:
@@ -83,16 +85,23 @@ services:
         condition: service_healthy
       simulator:
         condition: service_healthy
+    command: ["--mode", "worker", "--port", "8081"]
     environment:
-      SPRING_PROFILES_ACTIVE: worker
-      SERVER_PORT: "8081"
-      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/paystream
-      SPRING_DATASOURCE_USERNAME: paystream
-      SPRING_DATASOURCE_PASSWORD: paystream
+      PAYSTREAM_MODE: worker
+      PORT: "8081"
+      DATABASE_URL: postgresql://paystream:paystream@postgres:5432/paystream
+      MIGRATIONS_DIR: /app/db/migrations
       ACQUIRER_BASE_URL: http://simulator:4001
       WEBHOOK_ALLOW_HOSTS: webhook-receiver,host.docker.internal
+    volumes:
+      - ./db/migrations:/app/db/migrations:ro
     ports:
       - "8081:8081"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8081/readyz"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
 
   gateway:
     build:
