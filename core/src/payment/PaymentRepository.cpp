@@ -144,8 +144,8 @@ domain::PaymentDto PaymentRepository::insertPendingPayment(
 ) {
     std::string sql = std::string(
         "INSERT INTO payments "
-        "    (id, merchant_id, order_reference, amount_minor, currency, capture_method, status, acquirer_ref, payment_token, metadata) "
-        "VALUES ($1::uuid, $2::uuid, $3, $4::bigint, $5, $6, 'PENDING_ACQUIRER', $7, $8, $9::jsonb) "
+        "    (id, merchant_id, order_reference, amount_minor, currency, capture_method, status, acquirer_ref, payment_token, metadata, next_inquiry_at) "
+        "VALUES ($1::uuid, $2::uuid, $3, $4::bigint, $5, $6, 'PENDING_ACQUIRER', $7, $8, $9::jsonb, now() + interval '15 seconds') "
         "RETURNING "
     ) + kPaymentColumns;
 

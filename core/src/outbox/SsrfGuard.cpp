@@ -78,6 +78,14 @@ bool isBlockedIpv4HostOrder(uint32_t ip, std::string& reason) {
     return false;
 }
 
+bool isBlockedIpv4Bytes(const uint8_t b[4], std::string& reason) {
+    uint32_t v4 = (static_cast<uint32_t>(b[0]) << 24) |
+                  (static_cast<uint32_t>(b[1]) << 16) |
+                  (static_cast<uint32_t>(b[2]) << 8) |
+                  static_cast<uint32_t>(b[3]);
+    return isBlockedIpv4HostOrder(v4, reason);
+}
+
 bool isBlockedIpv6Bytes(const uint8_t addr[16], std::string& reason) {
     bool allZero = true;
     for (int i = 0; i < 16; ++i) {
@@ -105,6 +113,18 @@ bool isBlockedIpv6Bytes(const uint8_t addr[16], std::string& reason) {
         return true;
     }
 
+    // ::/96 (deprecated IPv4-compatible IPv6) -> unwrap and check IPv4 rules!
+    bool isV4Compat = true;
+    for (int i = 0; i < 12; ++i) {
+        if (addr[i] != 0) {
+            isV4Compat = false;
+            break;
+        }
+    }
+    if (isV4Compat) {
+        return isBlockedIpv4Bytes(addr + 12, reason);
+    }
+
     // ::ffff:0:0/96 (IPv4-mapped IPv6) -> unwrap and re-check IPv4 rules!
     bool isV4Mapped = true;
     for (int i = 0; i < 10; ++i) {
@@ -114,11 +134,21 @@ bool isBlockedIpv6Bytes(const uint8_t addr[16], std::string& reason) {
         }
     }
     if (isV4Mapped && addr[10] == 0xFF && addr[11] == 0xFF) {
-        uint32_t v4 = (static_cast<uint32_t>(addr[12]) << 24) |
-                      (static_cast<uint32_t>(addr[13]) << 16) |
-                      (static_cast<uint32_t>(addr[14]) << 8) |
-                      static_cast<uint32_t>(addr[15]);
-        return isBlockedIpv4HostOrder(v4, reason);
+        return isBlockedIpv4Bytes(addr + 12, reason);
+    }
+
+    // 64:ff9b::/96 (NAT64 well-known prefix) -> unwrap and check IPv4 rules!
+    bool isNat64 = (addr[0] == 0x00 && addr[1] == 0x64 && addr[2] == 0xFF && addr[3] == 0x9B);
+    if (isNat64) {
+        for (int i = 4; i < 12; ++i) {
+            if (addr[i] != 0) {
+                isNat64 = false;
+                break;
+            }
+        }
+        if (isNat64) {
+            return isBlockedIpv4Bytes(addr + 12, reason);
+        }
     }
 
     // fc00::/7 (Unique Local Address)
@@ -138,6 +168,32 @@ bool isBlockedIpv6Bytes(const uint8_t addr[16], std::string& reason) {
     }
 
     return false;
+}
+
+bool parseStrictPort(const std::string& portStr, int& port, std::string& reason) {
+    if (portStr.empty()) {
+        reason = "empty_port";
+        return false;
+    }
+    for (unsigned char c : portStr) {
+        if (!std::isdigit(c)) {
+            reason = "invalid_port";
+            return false;
+        }
+    }
+    try {
+        size_t idx = 0;
+        long long val = std::stoll(portStr, &idx);
+        if (idx != portStr.size() || val <= 0 || val > 65535) {
+            reason = "invalid_port";
+            return false;
+        }
+        port = static_cast<int>(val);
+        return true;
+    } catch (...) {
+        reason = "invalid_port";
+        return false;
+    }
 }
 
 bool parseUrlComponents(
@@ -192,14 +248,7 @@ bool parseUrlComponents(
                 return false;
             }
             std::string portStr = authority.substr(closeBracket + 2);
-            if (portStr.empty()) {
-                reason = "empty_port";
-                return false;
-            }
-            try {
-                port = std::stoi(portStr);
-            } catch (...) {
-                reason = "invalid_port";
+            if (!parseStrictPort(portStr, port, reason)) {
                 return false;
             }
         }
@@ -209,14 +258,7 @@ bool parseUrlComponents(
         if (colon != std::string::npos) {
             host = toLowerAscii(authority.substr(0, colon));
             std::string portStr = authority.substr(colon + 1);
-            if (portStr.empty()) {
-                reason = "empty_port";
-                return false;
-            }
-            try {
-                port = std::stoi(portStr);
-            } catch (...) {
-                reason = "invalid_port";
+            if (!parseStrictPort(portStr, port, reason)) {
                 return false;
             }
         } else {

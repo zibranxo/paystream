@@ -113,6 +113,27 @@ struct PendingBreakInsert {
     std::optional<int64_t> acquirer_fee_minor;
 };
 
+void refreshOpenBreaksMetrics(db::DbTransaction& tx, common::MetricsRegistry* metrics) {
+    if (!metrics) return;
+    static const char* kAllBreakTypes[] = {
+        "MISSING_AT_ACQUIRER",
+        "MISSING_INTERNALLY",
+        "AMOUNT_MISMATCH",
+        "DUPLICATE",
+        "TIMING_DIFFERENCE",
+        "FEE_MISMATCH"
+    };
+    for (const char* bt : kAllBreakTypes) {
+        metrics->setReconOpenBreaks(bt, 0);
+    }
+    auto metricRes = tx.exec(
+        "SELECT break_type, COUNT(*)::bigint FROM recon_breaks WHERE status = 'OPEN' GROUP BY break_type"
+    );
+    for (int r = 0; r < metricRes.rows(); ++r) {
+        metrics->setReconOpenBreaks(metricRes.getString(r, 0), metricRes.getInt64(r, 1));
+    }
+}
+
 } // namespace
 
 std::string ReconciliationService::shiftIsoDate(const std::string& dateStr, int deltaDays) {
@@ -221,7 +242,8 @@ ReconRunDto ReconciliationService::runForDate(const std::string& settlementDate)
             "FROM payments p "
             "JOIN ledger_txns lt ON lt.idempotency_ref = 'capture:' || p.id::text "
             "WHERE lt.created_at >= ($1::date AT TIME ZONE 'UTC') "
-            "  AND lt.created_at < (($1::date + interval '1 day') AT TIME ZONE 'UTC')",
+            "  AND lt.created_at < (($1::date + interval '1 day') AT TIME ZONE 'UTC') "
+            "ORDER BY lt.created_at ASC, p.id ASC",
             {settlementDate}
         );
         for (int r = 0; r < capRes.rows(); ++r) {
@@ -244,7 +266,8 @@ ReconRunDto ReconciliationService::runForDate(const std::string& settlementDate)
             "JOIN ledger_txns lt ON lt.idempotency_ref = 'refund:' || r.id::text "
             "WHERE r.status = 'SUCCEEDED' "
             "  AND lt.created_at >= ($1::date AT TIME ZONE 'UTC') "
-            "  AND lt.created_at < (($1::date + interval '1 day') AT TIME ZONE 'UTC')",
+            "  AND lt.created_at < (($1::date + interval '1 day') AT TIME ZONE 'UTC') "
+            "ORDER BY r.created_at ASC, r.amount_minor ASC, r.id ASC",
             {settlementDate}
         );
         for (int r = 0; r < refRes.rows(); ++r) {
@@ -301,6 +324,8 @@ ReconRunDto ReconciliationService::runForDate(const std::string& settlementDate)
         internalIdxByKey[{internalRows[i].acquirer_ref, internalRows[i].type}].push_back(i);
     }
 
+    std::map<std::pair<std::string, std::string>, std::vector<bool>> csvUsedByKey;
+
     // 2. & 3. Match CSV groups against internal groups
     for (const auto& [key, csvGroup] : csvByKey) {
         auto intIt = internalIdxByKey.find(key);
@@ -331,19 +356,73 @@ ReconRunDto ReconciliationService::runForDate(const std::string& settlementDate)
                 intFee,
                 csvGroup[0].fee_minor
             });
+            csvUsedByKey[key] = std::vector<bool>(csvGroup.size(), true);
             continue;
         }
 
         if (intCount == 0) {
-            // Will be handled in step 5 (MISSING_INTERNALLY)
+            csvUsedByKey[key] = std::vector<bool>(csvGroup.size(), false);
             continue;
         }
 
-        // Pair 1-to-1 up to min(csvGroup.size(), intCount)
-        size_t pairCount = std::min(csvGroup.size(), intCount);
-        for (size_t i = 0; i < pairCount; ++i) {
-            auto& intRow = internalRows[intIt->second[i]];
-            const auto& csvRow = csvGroup[i];
+        std::vector<bool> intUsed(intCount, false);
+        std::vector<bool> csvUsed(csvGroup.size(), false);
+
+        // Pass 1: Greedy exact match on (amount_minor, fee_minor, settled_date)
+        for (size_t ii = 0; ii < intCount; ++ii) {
+            auto& intRow = internalRows[intIt->second[ii]];
+            for (size_t ci = 0; ci < csvGroup.size(); ++ci) {
+                if (csvUsed[ci]) continue;
+                const auto& csvRow = csvGroup[ci];
+                if (intRow.amount_minor == csvRow.amount_minor &&
+                    intRow.fee_minor == csvRow.fee_minor &&
+                    csvRow.settled_date == settlementDate) {
+                    intUsed[ii] = true;
+                    csvUsed[ci] = true;
+                    intRow.matched = true;
+                    ++matchedCount;
+                    break;
+                }
+            }
+        }
+
+        // Pass 2: Greedy exact match on (amount_minor, fee_minor) where settled_date differs -> TIMING_DIFFERENCE
+        for (size_t ii = 0; ii < intCount; ++ii) {
+            if (intUsed[ii]) continue;
+            auto& intRow = internalRows[intIt->second[ii]];
+            for (size_t ci = 0; ci < csvGroup.size(); ++ci) {
+                if (csvUsed[ci]) continue;
+                const auto& csvRow = csvGroup[ci];
+                if (intRow.amount_minor == csvRow.amount_minor &&
+                    intRow.fee_minor == csvRow.fee_minor) {
+                    intUsed[ii] = true;
+                    csvUsed[ci] = true;
+                    intRow.matched = true;
+                    breaks.push_back(PendingBreakInsert{
+                        intRow.acquirer_ref,
+                        intRow.payment_id,
+                        "TIMING_DIFFERENCE",
+                        intRow.amount_minor,
+                        csvRow.amount_minor,
+                        intRow.fee_minor,
+                        csvRow.fee_minor
+                    });
+                    break;
+                }
+            }
+        }
+
+        // Pass 3: Pair remaining unmatched items in order -> AMOUNT_MISMATCH / FEE_MISMATCH
+        size_t ci = 0;
+        for (size_t ii = 0; ii < intCount; ++ii) {
+            if (intUsed[ii]) continue;
+            while (ci < csvGroup.size() && csvUsed[ci]) ++ci;
+            if (ci >= csvGroup.size()) break;
+
+            auto& intRow = internalRows[intIt->second[ii]];
+            const auto& csvRow = csvGroup[ci];
+            intUsed[ii] = true;
+            csvUsed[ci] = true;
             intRow.matched = true;
 
             if (intRow.amount_minor != csvRow.amount_minor) {
@@ -356,7 +435,7 @@ ReconRunDto ReconciliationService::runForDate(const std::string& settlementDate)
                     intRow.fee_minor,
                     csvRow.fee_minor
                 });
-            } else if (intRow.fee_minor != csvRow.fee_minor) {
+            } else {
                 breaks.push_back(PendingBreakInsert{
                     intRow.acquirer_ref,
                     intRow.payment_id,
@@ -366,20 +445,10 @@ ReconRunDto ReconciliationService::runForDate(const std::string& settlementDate)
                     intRow.fee_minor,
                     csvRow.fee_minor
                 });
-            } else if (csvRow.settled_date != settlementDate) {
-                breaks.push_back(PendingBreakInsert{
-                    intRow.acquirer_ref,
-                    intRow.payment_id,
-                    "TIMING_DIFFERENCE",
-                    intRow.amount_minor,
-                    csvRow.amount_minor,
-                    intRow.fee_minor,
-                    csvRow.fee_minor
-                });
-            } else {
-                ++matchedCount;
             }
         }
+
+        csvUsedByKey[key] = std::move(csvUsed);
     }
 
     // 4. Unmatched internal rows -> adjacent +/-1 day TIMING_DIFFERENCE or MISSING_AT_ACQUIRER
@@ -410,13 +479,10 @@ ReconRunDto ReconciliationService::runForDate(const std::string& settlementDate)
 
     // 5. Unmatched remaining CSV rows -> MISSING_INTERNALLY
     for (const auto& [key, csvGroup] : csvByKey) {
-        auto intIt = internalIdxByKey.find(key);
-        size_t intCount = (intIt == internalIdxByKey.end()) ? 0 : intIt->second.size();
-        if (csvGroup.size() > 1 && csvGroup.size() > intCount) {
-            continue; // Already emitted DUPLICATE
-        }
-        for (size_t i = intCount; i < csvGroup.size(); ++i) {
-            const auto& csvRow = csvGroup[i];
+        const auto& used = csvUsedByKey[key];
+        for (size_t ci = 0; ci < csvGroup.size(); ++ci) {
+            if (ci < used.size() && used[ci]) continue;
+            const auto& csvRow = csvGroup[ci];
             breaks.push_back(PendingBreakInsert{
                 csvRow.acquirer_ref,
                 resolvePaymentId(csvRow.acquirer_ref),
@@ -490,14 +556,7 @@ ReconRunDto ReconciliationService::runForDate(const std::string& settlementDate)
     );
     ReconRunDto result = mapRunRow(runRes, 0);
 
-    if (metrics_) {
-        auto metricRes = tx.exec(
-            "SELECT break_type, COUNT(*)::bigint FROM recon_breaks WHERE status = 'OPEN' GROUP BY break_type"
-        );
-        for (int r = 0; r < metricRes.rows(); ++r) {
-            metrics_->setReconOpenBreaks(metricRes.getString(r, 0), metricRes.getInt64(r, 1));
-        }
-    }
+    refreshOpenBreaksMetrics(tx, metrics_);
 
     tx.commit();
     return result;
@@ -606,6 +665,7 @@ ReconBreakDto ReconciliationService::resolveBreak(const std::string& breakId, co
         {breakId, req.status, req.resolution_note, adjTxnId}
     );
     ReconBreakDto updated = mapBreakRow(updRes, 0);
+    refreshOpenBreaksMetrics(tx, metrics_);
     tx.commit();
     return updated;
 }

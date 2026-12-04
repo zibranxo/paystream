@@ -480,7 +480,39 @@ int main() {
 
         {
             auto conn = pool.acquire();
-            conn.exec("UPDATE payments SET next_inquiry_at = now() - interval '1 second' WHERE status = 'PENDING_ACQUIRER'");
+            db::DbTransaction tx(conn);
+            domain::CreatePaymentRequest freshReq;
+            freshReq.order_reference = "ord_inflight_guard";
+            freshReq.amount_minor = 1234;
+            freshReq.currency = "INR";
+            freshReq.capture_method = domain::CaptureMethod::MANUAL;
+            freshReq.payment_token = "tok_approve";
+            std::string freshPid = common::UuidV7::next();
+            std::string freshAcq = "acq_" + common::UuidV7::next();
+            paymentRepo.insertPendingPayment(tx, freshPid, kMerchant1Id, freshReq, freshAcq);
+            tx.commit();
+
+            // Must NOT claim newly inserted PENDING_ACQUIRER payment before 15s grace window
+            worker::PendingAcquirerInquiryJob guardJob(pool, acquirer, ledgerService, paymentRepo, &metrics, &logger);
+            {
+                auto conn2 = pool.acquire();
+                // Push manPid/autoPid back to future temporarily so only freshPid could match if unguarded
+                conn2.execParams(
+                    "UPDATE payments SET next_inquiry_at = now() + interval '1 hour' WHERE id IN ($1::uuid, $2::uuid)",
+                    {manPid, autoPid}
+                );
+            }
+            PS_CHECK(guardJob.runOnce() == 0);
+
+            // Simulate schedulePendingInquiry + expired next_inquiry_at -> MUST claim now
+            {
+                auto conn2 = pool.acquire();
+                conn2.execParams("DELETE FROM payments WHERE id = $1::uuid", {freshPid});
+                conn2.execParams(
+                    "UPDATE payments SET next_inquiry_at = now() - interval '1 second' WHERE id IN ($1::uuid, $2::uuid)",
+                    {manPid, autoPid}
+                );
+            }
         }
 
         worker::PendingAcquirerInquiryJob inquiryJob(pool, acquirer, ledgerService, paymentRepo, &metrics, &logger);
@@ -745,16 +777,25 @@ int main() {
         auto [pidDup, acqDup] = createAndCapture("ord_recon_dup", 50000);
         auto [pidTiming, acqTiming] = createAndCapture("ord_recon_timing", 60000);
 
-        // Refund on pidMatch so REFUND matching via payments.acquirer_ref is also exercised
+        // 2 partial refunds of different amounts on 1 payment ordered differently in CSV vs DB
         {
-            httplib::Headers hRef = {
+            httplib::Headers hRef1 = {
                 {"X-Merchant-Id", kMerchant1Id},
-                {"X-Request-Id", "req_ref_recon"},
-                {"X-Idempotency-Key", "idem_ref_recon"}
+                {"X-Request-Id", "req_ref_recon_1"},
+                {"X-Idempotency-Key", "idem_ref_recon_1"}
             };
-            auto rRef = cli->Post(("/internal/v1/payments/" + pidMatch + "/refunds").c_str(),
-                                  hRef, R"({"amount_minor":2500})", "application/json");
-            PS_CHECK(rRef && rRef->status == 201);
+            auto rRef1 = cli->Post(("/internal/v1/payments/" + pidMatch + "/refunds").c_str(),
+                                   hRef1, R"({"amount_minor":2500})", "application/json");
+            PS_CHECK(rRef1 && rRef1->status == 201);
+
+            httplib::Headers hRef2 = {
+                {"X-Merchant-Id", kMerchant1Id},
+                {"X-Request-Id", "req_ref_recon_2"},
+                {"X-Idempotency-Key", "idem_ref_recon_2"}
+            };
+            auto rRef2 = cli->Post(("/internal/v1/payments/" + pidMatch + "/refunds").c_str(),
+                                   hRef2, R"({"amount_minor":1500})", "application/json");
+            PS_CHECK(rRef2 && rRef2->status == 201);
         }
 
         std::string nextUtc = reconciliation::ReconciliationService::shiftIsoDate(todayUtc, 1);
@@ -763,6 +804,8 @@ int main() {
             mockSim.csvByDate[todayUtc] =
                 "acquirer_ref,type,amount_minor,currency,fee_minor,settled_at\n" +
                 acqMatch + ",CAPTURE,10000,INR,200," + todayUtc + "T10:00:00.000Z\n" +
+                // Intentionally reversed order (1500 before 2500) vs DB creation order (2500 then 1500)
+                acqMatch + ",REFUND,1500,INR,0," + todayUtc + "T10:06:00.000Z\n" +
                 acqMatch + ",REFUND,2500,INR,0," + todayUtc + "T10:05:00.000Z\n" +
                 // acqMissAcq intentionally omitted -> MISSING_AT_ACQUIRER
                 acqAmtMis + ",CAPTURE,30500,INR,600," + todayUtc + "T10:10:00.000Z\n" +
@@ -786,7 +829,7 @@ int main() {
         PS_CHECK(rRun1 && rRun1->status == 200);
         auto run1 = nlohmann::json::parse(rRun1->body);
         PS_CHECK(run1["status"] == "COMPLETED");
-        PS_CHECK(run1["matched_count"] == 2); // CAPTURE + REFUND on acqMatch
+        PS_CHECK(run1["matched_count"] == 3); // CAPTURE + 2 partial REFUNDs on acqMatch
         PS_CHECK(run1["break_count"] == 7);   // 6 types (TIMING_DIFFERENCE has both STALE_PENDING + next-day)
         std::string run1Id = run1["id"];
 
@@ -836,6 +879,9 @@ int main() {
         auto resBreakJ = nlohmann::json::parse(rGoodResolve->body);
         PS_CHECK(resBreakJ["status"] == "RESOLVED");
         PS_CHECK(!resBreakJ["adjustment_txn_id"].is_null());
+
+        std::string promAfterResolve = metrics.renderPrometheus();
+        PS_CHECK(promAfterResolve.find("paystream_recon_open_breaks{break_type=\"AMOUNT_MISMATCH\"} 0\n") != std::string::npos);
 
         std::cout << "[PASS] ReconciliationService all 6 break types, zero duplicates, RECON_ADJUSTMENT\n";
     }

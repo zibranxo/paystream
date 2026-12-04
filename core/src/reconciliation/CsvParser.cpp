@@ -1,5 +1,7 @@
 #include "reconciliation/CsvParser.hpp"
 
+#include <algorithm>
+#include <cctype>
 #include <sstream>
 #include <stdexcept>
 
@@ -40,6 +42,27 @@ std::vector<std::string> parseCsvLine(const std::string& line) {
     return fields;
 }
 
+int64_t parseStrictInt64(const std::string& field, const char* colName) {
+    if (field.empty()) {
+        throw std::runtime_error(std::string("Empty integer field in CSV column ") + colName);
+    }
+    size_t start = (field[0] == '-' || field[0] == '+') ? 1 : 0;
+    if (start >= field.size()) {
+        throw std::runtime_error(std::string("Invalid integer field in CSV column ") + colName);
+    }
+    for (size_t i = start; i < field.size(); ++i) {
+        if (!std::isdigit(static_cast<unsigned char>(field[i]))) {
+            throw std::runtime_error(std::string("Invalid integer field in CSV column ") + colName);
+        }
+    }
+    size_t idx = 0;
+    int64_t val = std::stoll(field, &idx);
+    if (idx != field.size()) {
+        throw std::runtime_error(std::string("Trailing characters in CSV column ") + colName);
+    }
+    return val;
+}
+
 } // namespace
 
 std::vector<AcquirerCsvRow> CsvParser::parseSettlementCsv(const std::string& csvText) {
@@ -52,7 +75,9 @@ std::vector<AcquirerCsvRow> CsvParser::parseSettlementCsv(const std::string& csv
         if (!line.empty() && line.back() == '\r') {
             line.pop_back();
         }
-        if (line.empty()) continue;
+        if (line.empty() || std::all_of(line.begin(), line.end(), [](unsigned char c) { return std::isspace(c) != 0; })) {
+            continue;
+        }
 
         auto fields = parseCsvLine(line);
         if (firstLine) {
@@ -69,15 +94,36 @@ std::vector<AcquirerCsvRow> CsvParser::parseSettlementCsv(const std::string& csv
         AcquirerCsvRow row;
         row.acquirer_ref = fields[0];
         row.type = fields[1];
-        row.amount_minor = std::stoll(fields[2]);
+        row.amount_minor = parseStrictInt64(fields[2], "amount_minor");
         row.currency = fields[3];
-        row.fee_minor = std::stoll(fields[4]);
+        row.fee_minor = parseStrictInt64(fields[4], "fee_minor");
         row.settled_at = fields[5];
         row.settled_date = (row.settled_at.size() >= 10) ? row.settled_at.substr(0, 10) : "";
         rows.push_back(std::move(row));
     }
 
     return rows;
+}
+
+int64_t parseStrictInt64(const std::string& field, const char* colName) {
+    if (field.empty()) {
+        throw std::runtime_error(std::string("Empty integer field in CSV column ") + colName);
+    }
+    size_t start = (field[0] == '-' || field[0] == '+') ? 1 : 0;
+    if (start >= field.size()) {
+        throw std::runtime_error(std::string("Invalid integer field in CSV column ") + colName);
+    }
+    for (size_t i = start; i < field.size(); ++i) {
+        if (!std::isdigit(static_cast<unsigned char>(field[i]))) {
+            throw std::runtime_error(std::string("Invalid integer field in CSV column ") + colName);
+        }
+    }
+    size_t idx = 0;
+    int64_t val = std::stoll(field, &idx);
+    if (idx != field.size()) {
+        throw std::runtime_error(std::string("Trailing characters in CSV column ") + colName);
+    }
+    return val;
 }
 
 } // namespace paystream::reconciliation

@@ -259,6 +259,21 @@ void testKeysetCursor() {
         }
         PS_CHECK(threw);
     }
+
+    // Calendar date & leap-year validation
+    PS_CHECK(KeysetCursor::isValidIsoUtcTimestamp("2024-02-29T12:00:00Z"));
+    PS_CHECK(!KeysetCursor::isValidIsoUtcTimestamp("2025-02-29T12:00:00Z"));
+    PS_CHECK(!KeysetCursor::isValidIsoUtcTimestamp("2026-02-31T12:00:00Z"));
+    PS_CHECK(!KeysetCursor::isValidIsoUtcTimestamp("2026-04-31T12:00:00Z"));
+    std::string feb31Token = KeysetCursor::encode("2026-02-31T12:00:00Z", id);
+    bool threwFeb31 = false;
+    try {
+        KeysetCursor::decode(feb31Token);
+    } catch (const ApiError& e) {
+        threwFeb31 = (e.httpStatus() == 400 && e.code() == "validation_failed");
+    }
+    PS_CHECK(threwFeb31);
+
     std::cout << "[PASS] testKeysetCursor\n";
 }
 
@@ -422,6 +437,10 @@ void testSsrfGuard() {
     PS_CHECK(SsrfGuard::isBlockedIpString("::ffff:127.0.0.1", reason));
     PS_CHECK(SsrfGuard::isBlockedIpString("::ffff:169.254.169.254", reason));
     PS_CHECK(SsrfGuard::isBlockedIpString("::ffff:10.0.0.1", reason));
+    PS_CHECK(SsrfGuard::isBlockedIpString("::127.0.0.1", reason));
+    PS_CHECK(SsrfGuard::isBlockedIpString("::169.254.169.254", reason));
+    PS_CHECK(SsrfGuard::isBlockedIpString("64:ff9b::127.0.0.1", reason));
+    PS_CHECK(SsrfGuard::isBlockedIpString("64:ff9b::169.254.169.254", reason));
 
     // Public IPs allowed
     PS_CHECK(!SsrfGuard::isBlockedIpString("93.184.216.34", reason));
@@ -439,6 +458,21 @@ void testSsrfGuard() {
 
     auto v6Mapped = SsrfGuard::validateAndResolve("http://[::ffff:127.0.0.1]:8080/hook");
     PS_CHECK(!v6Mapped.allowed);
+
+    auto v6Compat = SsrfGuard::validateAndResolve("http://[::127.0.0.1]:8080/hook");
+    PS_CHECK(!v6Compat.allowed);
+
+    auto v6CompatMeta = SsrfGuard::validateAndResolve("http://[::169.254.169.254]/latest/meta-data");
+    PS_CHECK(!v6CompatMeta.allowed);
+
+    auto nat64Loop = SsrfGuard::validateAndResolve("http://[64:ff9b::127.0.0.1]:8080/hook");
+    PS_CHECK(!nat64Loop.allowed);
+
+    auto nat64Meta = SsrfGuard::validateAndResolve("http://[64:ff9b::169.254.169.254]/latest/meta-data");
+    PS_CHECK(!nat64Meta.allowed);
+
+    auto badPortSuffix = SsrfGuard::validateAndResolve("http://93.184.216.34:80abc/hook");
+    PS_CHECK(!badPortSuffix.allowed);
 
     auto badScheme = SsrfGuard::validateAndResolve("ftp://93.184.216.34/hook");
     PS_CHECK(!badScheme.allowed);
@@ -467,6 +501,40 @@ void testCsvParser() {
     PS_CHECK(rows[0].settled_date == "2026-12-04");
     PS_CHECK(rows[1].type == "REFUND");
     PS_CHECK(rows[1].fee_minor == 0);
+
+    // Whitespace-only lines skipped
+    std::string wsCsv =
+        "acquirer_ref,type,amount_minor,currency,fee_minor,settled_at\r\n"
+        "   \r\n"
+        "acq_ws,CAPTURE,500,INR,10,2026-12-04T12:00:00Z\r\n"
+        " \t \r\n";
+    auto wsRows = CsvParser::parseSettlementCsv(wsCsv);
+    PS_CHECK(wsRows.size() == 1);
+    PS_CHECK(wsRows[0].amount_minor == 500);
+
+    // Trailing garbage in integer columns rejected
+    bool threwTrailing = false;
+    try {
+        CsvParser::parseSettlementCsv(
+            "acquirer_ref,type,amount_minor,currency,fee_minor,settled_at\n"
+            "acq_bad,CAPTURE,100abc,INR,0,2026-12-04T12:00:00Z\n"
+        );
+    } catch (const std::runtime_error&) {
+        threwTrailing = true;
+    }
+    PS_CHECK(threwTrailing);
+
+    bool threwFeeTrailing = false;
+    try {
+        CsvParser::parseSettlementCsv(
+            "acquirer_ref,type,amount_minor,currency,fee_minor,settled_at\n"
+            "acq_bad2,CAPTURE,100,INR,10xyz,2026-12-04T12:00:00Z\n"
+        );
+    } catch (const std::runtime_error&) {
+        threwFeeTrailing = true;
+    }
+    PS_CHECK(threwFeeTrailing);
+
     std::cout << "[PASS] testCsvParser\n";
 }
 

@@ -93,12 +93,19 @@ bool KeysetCursor::isValidIsoUtcTimestamp(const std::string& ts) {
         !isDigitRange(ts, 17, 2)) {
         return false;
     }
+    int year = std::stoi(ts.substr(0, 4));
     int month = std::stoi(ts.substr(5, 2));
     int day = std::stoi(ts.substr(8, 2));
     int hour = std::stoi(ts.substr(11, 2));
     int min = std::stoi(ts.substr(14, 2));
     int sec = std::stoi(ts.substr(17, 2));
     if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || min > 59 || sec > 59) {
+        return false;
+    }
+    static const int kDaysInMonth[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    bool leap = (year % 4 == 0 && (year % 100 != 0 || year % 400 == 0));
+    int maxDay = kDaysInMonth[month - 1] + ((month == 2 && leap) ? 1 : 0);
+    if (day > maxDay) {
         return false;
     }
     if (ts.back() != 'Z') return false;

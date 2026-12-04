@@ -201,6 +201,24 @@ call_acquirer_authorize:
     if (acqRes.outcome == acquirer::AcquirerOutcome::READ_TIMEOUT) {
         auto updated = payment_repo_.schedulePendingInquiry(tx, paymentId);
         if (!updated) {
+            auto current = payment_repo_.findPaymentByIdTx(tx, paymentId, merchantId);
+            if (current) {
+                if (current->status == "AUTHORIZED" || current->status == "CAPTURED") {
+                    nlohmann::json body = current->toJson();
+                    payment_repo_.finalizeIdempotencyCompleted(tx, merchantId, idempotencyKey, 201, body);
+                    tx.commit();
+                    return ServiceResponse{201, body, false, std::nullopt};
+                }
+                if (current->status == "FAILED") {
+                    auto err = domain::ApiError::cardDeclined(
+                        current->failure_message.value_or("Card declined by acquirer")
+                    );
+                    nlohmann::json errBody = err.toEnvelope(requestId);
+                    payment_repo_.finalizeIdempotencyCompleted(tx, merchantId, idempotencyKey, 402, errBody);
+                    tx.commit();
+                    return ServiceResponse{402, errBody, false, std::nullopt};
+                }
+            }
             throw domain::ApiError::internalError("Failed to schedule pending acquirer inquiry");
         }
         nlohmann::json body = updated->toJson();
