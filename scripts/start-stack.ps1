@@ -1,5 +1,6 @@
 param(
-    [switch]$IncludeDashboard
+    [switch]$IncludeDashboard,
+    [switch]$SkipDashboard
 )
 
 $ErrorActionPreference = "Stop"
@@ -17,7 +18,7 @@ $LogDir = Join-Path $RootDir ".local-logs"
 $PidDir = Join-Path $RootDir ".pids"
 New-Item -ItemType Directory -Force -Path $LogDir, $PidDir | Out-Null
 
-Write-Host "[1/5] Ensuring local PostgreSQL 17 is running..."
+Write-Host "[1/6] Ensuring local PostgreSQL 17 is running..."
 & (Join-Path $PSScriptRoot "pg-local.ps1") -Action start
 
 function Start-ManagedProcess {
@@ -30,30 +31,36 @@ function Start-ManagedProcess {
     )
     $pidFile = Join-Path $PidDir "$Name.pid"
     if (Test-Path $pidFile) {
-        $existingPid = Get-Content $pidFile -ErrorAction SilentlyContinue
-        if ($existingPid -and (Get-Process -Id $existingPid -ErrorAction SilentlyContinue)) {
+        $existingPid = (Get-Content $pidFile -ErrorAction SilentlyContinue | Select-Object -First 1)
+        if ($existingPid -and ($existingPid -as [int]) -and (Get-Process -Id ([int]$existingPid) -ErrorAction SilentlyContinue)) {
             Write-Host "$Name already running (PID $existingPid)."
             return
         }
-    }
-
-    $psi = New-Object System.Diagnostics.ProcessStartInfo
-    $psi.FileName = $FilePath
-    $psi.Arguments = ($ArgumentList -join " ")
-    $psi.WorkingDirectory = $WorkingDirectory
-    $psi.UseShellExecute = $false
-    $psi.RedirectStandardOutput = $true
-    $psi.RedirectStandardError = $true
-    $psi.CreateNoWindow = $true
-    foreach ($k in $EnvVars.Keys) {
-        $psi.EnvironmentVariables[$k] = $EnvVars[$k]
+        Remove-Item -Force -ErrorAction SilentlyContinue $pidFile
     }
 
     $outLog = Join-Path $LogDir "$Name.out.log"
     $errLog = Join-Path $LogDir "$Name.err.log"
 
-    $proc = Start-Process -FilePath $FilePath -ArgumentList $ArgumentList -WorkingDirectory $WorkingDirectory `
-        -RedirectStandardOutput $outLog -RedirectStandardError $errLog -PassThru -WindowStyle Hidden
+    $savedEnv = @{}
+    foreach ($k in $EnvVars.Keys) {
+        $savedEnv[$k] = [Environment]::GetEnvironmentVariable($k, "Process")
+        [Environment]::SetEnvironmentVariable($k, [string]$EnvVars[$k], "Process")
+    }
+    try {
+        $proc = Start-Process -FilePath $FilePath -ArgumentList $ArgumentList -WorkingDirectory $WorkingDirectory `
+            -RedirectStandardOutput $outLog -RedirectStandardError $errLog -PassThru -WindowStyle Hidden
+    } finally {
+        foreach ($k in $savedEnv.Keys) {
+            [Environment]::SetEnvironmentVariable($k, $savedEnv[$k], "Process")
+        }
+    }
+
+    Start-Sleep -Milliseconds 250
+    if ($proc.HasExited) {
+        $errTail = if (Test-Path $errLog) { (Get-Content $errLog -Tail 20 -ErrorAction SilentlyContinue) -join "`n" } else { "" }
+        throw "$Name exited immediately with code $($proc.ExitCode). Stderr:`n$errTail"
+    }
 
     Set-Content -Path $pidFile -Value $proc.Id -Encoding ASCII
     Write-Host "Started $Name (PID $($proc.Id)) -> $outLog"
@@ -67,33 +74,35 @@ function Wait-ForHttp {
             $resp = Invoke-WebRequest -Uri $Url -UseBasicParsing -TimeoutSec 2
             if ($resp.StatusCode -eq 200) {
                 Write-Host "$Name ready ($Url -> 200)"
-                return $true
+                return
             }
         } catch {
             Start-Sleep -Milliseconds 500
         }
     }
-    throw "Timed out waiting for $Name at $Url"
+    $errLog = Join-Path $LogDir "$Name.err.log"
+    $errTail = if (Test-Path $errLog) { (Get-Content $errLog -Tail 20 -ErrorAction SilentlyContinue) -join "`n" } else { "" }
+    throw "Timed out waiting for $Name at $Url`n$errTail"
 }
 
 # Start Simulator if entrypoint exists
 $SimEntry = Join-Path $RootDir "simulator\src\index.ts"
 if (Test-Path $SimEntry) {
-    Write-Host "[2/5] Starting simulator on :4001..."
+    Write-Host "[2/6] Starting simulator on :4001..."
     Start-ManagedProcess -Name "simulator" -FilePath "cmd.exe" -ArgumentList @("/c", "npx tsx src/index.ts") -WorkingDirectory (Join-Path $RootDir "simulator")
     Wait-ForHttp -Name "simulator" -Url "http://127.0.0.1:4001/readyz"
 } else {
-    Write-Host "[2/5] simulator/src/index.ts not yet implemented; skipping."
+    throw "simulator/src/index.ts not found."
 }
 
-# Build and start C++ Core API & Worker if core/CMakeLists.txt exists
+# Build and start C++ Core API & Worker
 $CoreDir = Join-Path $RootDir "core"
 $CoreBuildDir = Join-Path $CoreDir "build"
 $CoreExe = Join-Path $CoreBuildDir "paystream_core.exe"
 $CoreCMake = Join-Path $CoreDir "CMakeLists.txt"
 
 if (-not (Test-Path $CoreExe) -and (Test-Path $CoreCMake)) {
-    Write-Host "[3/5] Configuring and building C++ core (paystream_core.exe)..."
+    Write-Host "[3/6] Configuring and building C++ core (paystream_core.exe)..."
     & cmake -S $CoreDir -B $CoreBuildDir -G "MSYS Makefiles" `
         -DCMAKE_MAKE_PROGRAM="C:/msys64/usr/bin/make.exe" `
         -DCMAKE_CXX_COMPILER="C:/msys64/mingw64/bin/g++.exe" `
@@ -104,30 +113,36 @@ if (-not (Test-Path $CoreExe) -and (Test-Path $CoreCMake)) {
 }
 
 if (Test-Path $CoreExe) {
-    Write-Host "[3/5] Starting core-api on :8080..."
+    Write-Host "[3/6] Starting core-api on :8080..."
     Start-ManagedProcess -Name "core-api" -FilePath $CoreExe -ArgumentList @("--mode", "api", "--port", "8080") -WorkingDirectory $RootDir
     Wait-ForHttp -Name "core-api" -Url "http://127.0.0.1:8080/readyz" -TimeoutSeconds 60
 
-    Write-Host "[4/5] Starting core-worker on :8081..."
-    Start-ManagedProcess -Name "core-worker" -FilePath $CoreExe -ArgumentList @("--mode", "worker", "--port", "8081") -WorkingDirectory $RootDir
+    $allowHosts = if ($env:WEBHOOK_ALLOW_HOSTS) { $env:WEBHOOK_ALLOW_HOSTS } else { "localhost" }
+    Write-Host "[4/6] Starting core-worker on :8081..."
+    Start-ManagedProcess -Name "core-worker" -FilePath $CoreExe -ArgumentList @("--mode", "worker", "--port", "8081") -WorkingDirectory $RootDir -EnvVars @{ WEBHOOK_ALLOW_HOSTS = $allowHosts }
     Wait-ForHttp -Name "core-worker" -Url "http://127.0.0.1:8081/readyz" -TimeoutSeconds 60
 } else {
-    Write-Host "[3/5] core/build/paystream_core.exe not yet built; skipping."
+    throw "core/build/paystream_core.exe not found."
 }
 
-# Start Gateway if entrypoint exists
+# Start Gateway
 $GwEntry = Join-Path $RootDir "gateway\src\index.ts"
 if (Test-Path $GwEntry) {
-    Write-Host "[5/5] Starting gateway on :3000..."
+    Write-Host "[5/6] Starting gateway on :3000..."
     Start-ManagedProcess -Name "gateway" -FilePath "cmd.exe" -ArgumentList @("/c", "npx tsx src/index.ts") -WorkingDirectory (Join-Path $RootDir "gateway")
     Wait-ForHttp -Name "gateway" -Url "http://127.0.0.1:3000/readyz"
 } else {
-    Write-Host "[5/5] gateway/src/index.ts not yet implemented; skipping."
+    throw "gateway/src/index.ts not found."
 }
 
-if ($IncludeDashboard -and (Test-Path (Join-Path $RootDir "dashboard\src\main.tsx"))) {
-    Write-Host "Starting dashboard on :5173..."
-    Start-ManagedProcess -Name "dashboard" -FilePath "cmd.exe" -ArgumentList @("/c", "npm run dev -- --port 5173") -WorkingDirectory (Join-Path $RootDir "dashboard")
+# Start Dashboard unless -SkipDashboard is set
+$StartDashboard = (-not $SkipDashboard) -or $IncludeDashboard
+if ($StartDashboard -and (Test-Path (Join-Path $RootDir "dashboard\src\main.tsx"))) {
+    Write-Host "[6/6] Starting dashboard on :5173..."
+    Start-ManagedProcess -Name "dashboard" -FilePath "cmd.exe" -ArgumentList @("/c", "npm run dev -- --port 5173 --host 127.0.0.1") -WorkingDirectory (Join-Path $RootDir "dashboard")
+    Wait-ForHttp -Name "dashboard" -Url "http://127.0.0.1:5173/" -TimeoutSeconds 45
+} else {
+    Write-Host "[6/6] Skipping dashboard startup."
 }
 
 Write-Host "PayStream stack startup complete."

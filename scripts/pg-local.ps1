@@ -113,8 +113,15 @@ function Start-LocalCluster {
 }
 
 function Stop-LocalCluster {
-    if (-not (Test-Path (Join-Path $PgData "postmaster.pid"))) {
+    $pidFile = Join-Path $PgData "postmaster.pid"
+    if (-not (Test-Path $pidFile)) {
         Write-Host "Local PostgreSQL cluster at $PgData is not running."
+        return
+    }
+    $pgPid = (Get-Content $pidFile -ErrorAction SilentlyContinue | Select-Object -First 1)
+    if ($pgPid -and ($pgPid -as [int]) -and -not (Get-Process -Id ([int]$pgPid) -ErrorAction SilentlyContinue)) {
+        Write-Host "Removing stale postmaster.pid (PID $pgPid not running)."
+        Remove-Item -Force -ErrorAction SilentlyContinue $pidFile
         return
     }
     & $PgCtl -D $PgData -m fast -w -t 30 stop
