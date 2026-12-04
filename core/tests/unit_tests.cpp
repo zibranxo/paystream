@@ -8,6 +8,9 @@
 #include "domain/PaymentStateMachine.hpp"
 #include "domain/PaymentStatus.hpp"
 #include "ledger/LedgerService.hpp"
+#include "outbox/HmacSigner.hpp"
+#include "outbox/SsrfGuard.hpp"
+#include "reconciliation/CsvParser.hpp"
 
 #include <chrono>
 #include <cstdlib>
@@ -30,6 +33,8 @@ using namespace paystream::domain;
 using namespace paystream::common;
 using namespace paystream::ledger;
 using namespace paystream::acquirer;
+using namespace paystream::outbox;
+using namespace paystream::reconciliation;
 
 namespace {
 
@@ -359,6 +364,112 @@ void testUuidV7AndLoggerAndTrace() {
     std::cout << "[PASS] testUuidV7AndLoggerAndTrace\n";
 }
 
+void testHmacSigner() {
+    const std::string body = R"({"id":"evt_123","type":"payment.captured","data":{"amount":1000}})";
+    const std::string secret1 = "whsec_current_secret_123456";
+    const std::string secret2 = "whsec_previous_secret_654321";
+    const int64_t ts = 1700000000;
+
+    std::string sig = HmacSigner::sign(body, secret1, ts);
+    PS_CHECK(sig.rfind("t=1700000000,v1=", 0) == 0);
+
+    // Valid at t and t+300
+    PS_CHECK(HmacSigner::verify(body, sig, secret1, "", ts, 300));
+    PS_CHECK(HmacSigner::verify(body, sig, secret1, "", ts + 300, 300));
+
+    // 1-byte body tamper fails
+    std::string tamperedBody = body;
+    tamperedBody[10] = '9';
+    PS_CHECK(!HmacSigner::verify(tamperedBody, sig, secret1, "", ts, 300));
+
+    // 1-byte signature tamper fails
+    std::string tamperedSig = sig;
+    tamperedSig.back() = (tamperedSig.back() == 'a') ? 'b' : 'a';
+    PS_CHECK(!HmacSigner::verify(body, tamperedSig, secret1, "", ts, 300));
+
+    // Stale (> 300s) fails
+    PS_CHECK(!HmacSigner::verify(body, sig, secret1, "", ts + 301, 300));
+    PS_CHECK(!HmacSigner::verify(body, sig, secret1, "", ts - 301, 300));
+
+    // Secret rotation: signed with secret2 (previous), verified with secret1 (current) + secret2 (previous)
+    std::string rotatedSig = HmacSigner::sign(body, secret2, ts);
+    PS_CHECK(!HmacSigner::verify(body, rotatedSig, secret1, "", ts, 300));
+    PS_CHECK(HmacSigner::verify(body, rotatedSig, secret1, secret2, ts, 300));
+
+    std::cout << "[PASS] testHmacSigner\n";
+}
+
+void testSsrfGuard() {
+    std::string reason;
+    // Blocked IPv4 ranges
+    PS_CHECK(SsrfGuard::isBlockedIpString("169.254.169.254", reason));
+    PS_CHECK(SsrfGuard::isBlockedIpString("127.0.0.1", reason));
+    PS_CHECK(SsrfGuard::isBlockedIpString("127.255.255.1", reason));
+    PS_CHECK(SsrfGuard::isBlockedIpString("10.0.0.1", reason));
+    PS_CHECK(SsrfGuard::isBlockedIpString("172.16.0.1", reason));
+    PS_CHECK(SsrfGuard::isBlockedIpString("172.31.255.254", reason));
+    PS_CHECK(SsrfGuard::isBlockedIpString("192.168.1.10", reason));
+    PS_CHECK(SsrfGuard::isBlockedIpString("100.64.0.1", reason));
+    PS_CHECK(SsrfGuard::isBlockedIpString("0.0.0.0", reason));
+    PS_CHECK(SsrfGuard::isBlockedIpString("224.0.0.1", reason));
+
+    // Blocked IPv6 & IPv4-mapped IPv6
+    PS_CHECK(SsrfGuard::isBlockedIpString("::1", reason));
+    PS_CHECK(SsrfGuard::isBlockedIpString("::", reason));
+    PS_CHECK(SsrfGuard::isBlockedIpString("fc00::1", reason));
+    PS_CHECK(SsrfGuard::isBlockedIpString("fe80::1", reason));
+    PS_CHECK(SsrfGuard::isBlockedIpString("ff02::1", reason));
+    PS_CHECK(SsrfGuard::isBlockedIpString("::ffff:127.0.0.1", reason));
+    PS_CHECK(SsrfGuard::isBlockedIpString("::ffff:169.254.169.254", reason));
+    PS_CHECK(SsrfGuard::isBlockedIpString("::ffff:10.0.0.1", reason));
+
+    // Public IPs allowed
+    PS_CHECK(!SsrfGuard::isBlockedIpString("93.184.216.34", reason));
+    PS_CHECK(!SsrfGuard::isBlockedIpString("8.8.8.8", reason));
+    PS_CHECK(!SsrfGuard::isBlockedIpString("172.32.0.1", reason));
+    PS_CHECK(!SsrfGuard::isBlockedIpString("2606:2800:220:1:248:1893:25c8:1946", reason));
+
+    // URL validation & resolution
+    auto meta = SsrfGuard::validateAndResolve("http://169.254.169.254/latest/meta-data");
+    PS_CHECK(!meta.allowed);
+    PS_CHECK(meta.reason.find("ssrf_blocked") != std::string::npos);
+
+    auto loop = SsrfGuard::validateAndResolve("http://127.0.0.1:8080/hook");
+    PS_CHECK(!loop.allowed);
+
+    auto v6Mapped = SsrfGuard::validateAndResolve("http://[::ffff:127.0.0.1]:8080/hook");
+    PS_CHECK(!v6Mapped.allowed);
+
+    auto badScheme = SsrfGuard::validateAndResolve("ftp://93.184.216.34/hook");
+    PS_CHECK(!badScheme.allowed);
+
+    // Explicit allowlist overrides localhost block for test environments
+    auto allowedLocal = SsrfGuard::validateAndResolve("http://127.0.0.1:9999/hook", {"127.0.0.1"});
+    PS_CHECK(allowedLocal.allowed);
+    PS_CHECK(allowedLocal.resolved_ip == "127.0.0.1");
+    PS_CHECK(allowedLocal.port == 9999);
+    PS_CHECK(allowedLocal.path == "/hook");
+
+    std::cout << "[PASS] testSsrfGuard\n";
+}
+
+void testCsvParser() {
+    std::string csv =
+        "acquirer_ref,type,amount_minor,currency,fee_minor,settled_at\n"
+        "acq_1,CAPTURE,100000,INR,2000,2026-12-04T12:00:00.000Z\n"
+        "acq_1,REFUND,30000,INR,0,2026-12-04T12:05:00.000Z\n";
+    auto rows = CsvParser::parseSettlementCsv(csv);
+    PS_CHECK(rows.size() == 2);
+    PS_CHECK(rows[0].acquirer_ref == "acq_1");
+    PS_CHECK(rows[0].type == "CAPTURE");
+    PS_CHECK(rows[0].amount_minor == 100000);
+    PS_CHECK(rows[0].fee_minor == 2000);
+    PS_CHECK(rows[0].settled_date == "2026-12-04");
+    PS_CHECK(rows[1].type == "REFUND");
+    PS_CHECK(rows[1].fee_minor == 0);
+    std::cout << "[PASS] testCsvParser\n";
+}
+
 } // namespace
 
 int main() {
@@ -368,6 +479,9 @@ int main() {
     testKeysetCursor();
     testCircuitBreakerStateTransitions();
     testUuidV7AndLoggerAndTrace();
+    testHmacSigner();
+    testSsrfGuard();
+    testCsvParser();
     std::cout << "ALL UNIT TESTS PASSED\n";
     return 0;
 }

@@ -6,15 +6,25 @@
 #include "db/PgPool.hpp"
 #include "ledger/LedgerRepository.hpp"
 #include "ledger/LedgerService.hpp"
+#include "outbox/OutboxRepository.hpp"
+#include "outbox/WebhookHandlers.hpp"
+#include "outbox/WebhookRepository.hpp"
 #include "payment/PaymentHandlers.hpp"
 #include "payment/PaymentRepository.hpp"
 #include "payment/PaymentService.hpp"
+#include "reconciliation/ReconciliationHandlers.hpp"
+#include "reconciliation/ReconciliationService.hpp"
+#include "settlement/SettlementHandlers.hpp"
+#include "settlement/SettlementService.hpp"
+#include "worker/LedgerBalanceAuditJob.hpp"
+#include "worker/OutboxRelayJob.hpp"
+#include "worker/PendingAcquirerInquiryJob.hpp"
+#include "worker/WebhookDispatcherJob.hpp"
+#include "worker/WorkerHost.hpp"
 
-#include <atomic>
 #include <csignal>
 #include <httplib.h>
 #include <iostream>
-#include <memory>
 
 #if defined(_WIN32)
 #include <winsock2.h>
@@ -76,30 +86,63 @@ int main(int argc, char* argv[]) {
         logger.info("migrations_complete", {{"applied_count", applied.size()}});
 
         httplib::Server server;
-        server.new_task_queue = [] { return new httplib::ThreadPool(64); };
+        server.new_task_queue = [] { return new httplib::ThreadPool(CPPHTTPLIB_THREAD_POOL_COUNT); };
         g_server_ptr = &server;
         std::signal(SIGINT, handleSignal);
         std::signal(SIGTERM, handleSignal);
 
+        paystream::acquirer::AcquirerClient acquirer(cfg, &metrics, &logger);
+        paystream::ledger::LedgerService ledgerService;
+        paystream::ledger::LedgerRepository ledgerRepo;
+        paystream::payment::PaymentRepository paymentRepo;
+
         if (cfg.mode == "worker") {
+            paystream::outbox::OutboxRepository outboxRepo;
+            paystream::outbox::WebhookRepository webhookRepo;
+
+            paystream::worker::PendingAcquirerInquiryJob inquiryJob(
+                pool, acquirer, ledgerService, paymentRepo, &metrics, &logger
+            );
+            paystream::worker::OutboxRelayJob outboxJob(pool, outboxRepo, &metrics, &logger);
+            paystream::worker::WebhookDispatcherJob webhookJob(pool, webhookRepo, cfg, &metrics, &logger);
+            paystream::worker::LedgerBalanceAuditJob auditJob(pool, ledgerRepo, metrics, &logger);
+
+            paystream::worker::WorkerHost workerHost(
+                cfg, inquiryJob, outboxJob, webhookJob, auditJob, logger
+            );
+
             paystream::payment::PaymentHandlers::registerHealthRoutes(server, pool, serviceName, metrics);
-            logger.info("worker_skeleton_listening", {{"port", cfg.port}});
-            if (!server.listen("0.0.0.0", cfg.port)) {
+            workerHost.start();
+            logger.info("worker_listening", {{"port", cfg.port}});
+
+            bool ok = server.listen("0.0.0.0", cfg.port);
+            workerHost.stop();
+            if (!ok) {
                 logger.error("worker_listen_failed", {{"port", cfg.port}});
                 return 1;
             }
             return 0;
         }
 
-        paystream::acquirer::AcquirerClient acquirer(cfg, &metrics, &logger);
-        paystream::ledger::LedgerService ledgerService;
-        paystream::ledger::LedgerRepository ledgerRepo;
-        paystream::payment::PaymentRepository paymentRepo;
         paystream::payment::PaymentService paymentService(
             pool, acquirer, ledgerService, ledgerRepo, paymentRepo, cfg, &metrics, &logger
         );
-        paystream::payment::PaymentHandlers handlers(paymentService, pool, cfg, metrics, logger);
-        handlers.registerRoutes(server);
+        paystream::payment::PaymentHandlers paymentHandlers(paymentService, pool, cfg, metrics, logger);
+        paymentHandlers.registerRoutes(server);
+
+        paystream::outbox::WebhookRepository webhookRepo;
+        paystream::outbox::WebhookHandlers webhookHandlers(webhookRepo, pool, logger);
+        webhookHandlers.registerRoutes(server);
+
+        paystream::settlement::SettlementService settlementService(pool, ledgerService);
+        paystream::settlement::SettlementHandlers settlementHandlers(settlementService, logger);
+        settlementHandlers.registerRoutes(server);
+
+        paystream::reconciliation::ReconciliationService reconService(
+            pool, ledgerService, cfg, &metrics, &logger
+        );
+        paystream::reconciliation::ReconciliationHandlers reconHandlers(reconService, logger);
+        reconHandlers.registerRoutes(server);
 
         logger.info("api_server_listening", {{"port", cfg.port}});
         if (!server.listen("0.0.0.0", cfg.port)) {

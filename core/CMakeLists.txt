@@ -29,9 +29,25 @@ set(CORE_SOURCES
     src/acquirer/Bulkhead.cpp
     src/acquirer/CircuitBreaker.cpp
     src/acquirer/AcquirerClient.cpp
+    src/idempotency/IdempotencyRepository.cpp
+    src/outbox/OutboxRepository.cpp
+    src/outbox/HmacSigner.cpp
+    src/outbox/SsrfGuard.cpp
+    src/outbox/WebhookRepository.cpp
+    src/outbox/WebhookHandlers.cpp
     src/payment/PaymentRepository.cpp
     src/payment/PaymentService.cpp
     src/payment/PaymentHandlers.cpp
+    src/settlement/SettlementService.cpp
+    src/settlement/SettlementHandlers.cpp
+    src/reconciliation/CsvParser.cpp
+    src/reconciliation/ReconciliationService.cpp
+    src/reconciliation/ReconciliationHandlers.cpp
+    src/worker/PendingAcquirerInquiryJob.cpp
+    src/worker/OutboxRelayJob.cpp
+    src/worker/WebhookDispatcherJob.cpp
+    src/worker/LedgerBalanceAuditJob.cpp
+    src/worker/WorkerHost.cpp
 )
 
 add_library(paystream_core_lib STATIC ${CORE_SOURCES})
@@ -115,10 +131,19 @@ add_executable(paystream_core_integration_tests tests/integration_phase1_2_tests
 target_link_libraries(paystream_core_integration_tests PRIVATE paystream_core_lib)
 paystream_copy_runtime_dlls(paystream_core_integration_tests)
 
+add_executable(paystream_core_integration_phase3_6_tests tests/integration_phase3_6_tests.cpp)
+target_link_libraries(paystream_core_integration_phase3_6_tests PRIVATE paystream_core_lib)
+paystream_copy_runtime_dlls(paystream_core_integration_phase3_6_tests)
+
 enable_testing()
 add_test(NAME paystream_core_unit_tests COMMAND paystream_core_unit_tests)
 add_test(
     NAME paystream_core_integration_tests
     COMMAND paystream_core_integration_tests
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/.."
+)
+add_test(
+    NAME paystream_core_integration_phase3_6_tests
+    COMMAND paystream_core_integration_phase3_6_tests
     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/.."
 )
