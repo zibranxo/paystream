@@ -29,7 +29,10 @@ jobs:
           cmake -S core -B core/build -G Ninja -DCMAKE_BUILD_TYPE=Release
           cmake --build core/build -j
       - name: Run Core Unit Tests
-        run: ctest --test-dir core/build -R unit --output-on-failure
+        run: |
+          ldd core/build/paystream_core_unit_tests.exe | awk '/\/ucrt64\/bin\//{print $3}' | xargs -r cp -t core/build/
+          ./core/build/paystream_core_unit_tests.exe
+          ctest --test-dir core/build -R unit --output-on-failure
 
   core-integration:
     runs-on: ubuntu-latest
