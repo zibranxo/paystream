@@ -101,7 +101,7 @@ stateDiagram-v2
     REFUNDED --> [*]
 ```
 
-* **Settlement is intentionally decoupled from `payments.status`** ([ADR-001](docs/adr/ADR-001-unpartitioned-payments-with-keyset-pagination.md), [specs/00](specs/00_ARCHITECTURE_REVIEW_AND_MASTER_PLAN.md)): a `CAPTURED` payment can settle on T+1 and later transition to `PARTIALLY_REFUNDED` on T+3 without losing state.
+* **Settlement is intentionally decoupled from `payments.status`** ([ADR-001](docs/adr/ADR-001-unpartitioned-payments-with-keyset-pagination.md), [Architecture Plan](docs/CPP_ARCHITECTURE_PLAN.md)): a `CAPTURED` payment can settle on T+1 and later transition to `PARTIALLY_REFUNDED` on T+3 without losing state.
 * **Zero-row conditional update semantics:** If a concurrent race causes `UPDATE ... WHERE status = ...` to affect `0` rows, `core` inspects the row to distinguish `404 resource_not_found`, `422 amount_exceeds_limit`, or `409 invalid_state_transition`.
 
 ---
@@ -414,7 +414,6 @@ paystream/
 ├── scripts/                              # Windows PowerShell tooling (pg-local, start-stack, smoke-test, stop-stack)
 ├── tests/e2e/                            # Black-box 10-suite E2E invariant verifier (verify_all.mjs)
 ├── docs/                                 # CPP_ARCHITECTURE_PLAN.md, ADR-001..006, openapi.yaml, benchmarks/RESULTS.md
-├── specs/                                # Authoritative specifications (00..03)
 ├── docker-compose.yml                    # Reference container topology (Postgres, Redis, core, gateway, sim, Prom/Grafana)
 └── .github/workflows/ci.yml              # Windows C++ unit build + Ubuntu PG16 integration + Node/React CI
 ```
@@ -534,4 +533,3 @@ node tests/e2e/verify_all.mjs   # Runs all 10 black-box concurrency, chaos, SSRF
   * [ADR-004: Two-Tier Idempotency and Versioned Cache](docs/adr/ADR-004-two-tier-idempotency-and-versioned-cache.md)
   * [ADR-005: Transactional Outbox and SSRF-Guarded Webhooks](docs/adr/ADR-005-transactional-outbox-and-ssrf-guarded-webhooks.md)
   * [ADR-006: Non-Refundable Platform Fees](docs/adr/ADR-006-non-refundable-platform-fees.md)
-* **Original Specifications:** [specs/](specs/)
