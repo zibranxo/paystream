@@ -36,7 +36,7 @@ jobs:
           cmake --build core/build -j
       - name: Run Core Unit Tests
         run: |
-          ldd core/build/paystream_core_unit_tests.exe | awk '/\/ucrt64\/bin\//{print $3}' | xargs -r cp -t core/build/
+          cp "$MINGW_PREFIX"/bin/*.dll core/build/
           ctest --test-dir core/build -R unit --output-on-failure
 
   core-integration:
