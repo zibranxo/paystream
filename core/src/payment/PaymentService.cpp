@@ -95,7 +95,9 @@ ServiceResponse PaymentService::createPayment(
                 paymentId = existingPay->id;
                 acquirerRef = existingPay->acquirer_ref;
                 tx.commit();
-                goto call_acquirer_authorize;
+                return callAcquirerAndFinalizeCreate(
+                    merchantId, paymentId, acquirerRef, feeBps, idempotencyKey, requestId, traceparent, req
+                );
             }
         }
 
@@ -113,7 +115,21 @@ ServiceResponse PaymentService::createPayment(
         tx.commit();
     }
 
-call_acquirer_authorize:
+    return callAcquirerAndFinalizeCreate(
+        merchantId, paymentId, acquirerRef, feeBps, idempotencyKey, requestId, traceparent, req
+    );
+}
+
+ServiceResponse PaymentService::callAcquirerAndFinalizeCreate(
+    const std::string& merchantId,
+    const std::string& paymentId,
+    const std::string& acquirerRef,
+    int32_t feeBps,
+    const std::string& idempotencyKey,
+    const std::string& requestId,
+    const std::string& traceparent,
+    const domain::CreatePaymentRequest& req
+) {
     // Outside Tx: Call Acquirer
     auto acqRes = acquirer_.authorize(
         acquirerRef,

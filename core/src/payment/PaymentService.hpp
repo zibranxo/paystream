@@ -99,6 +99,17 @@ public:
     );
 
 private:
+    ServiceResponse callAcquirerAndFinalizeCreate(
+        const std::string& merchantId,
+        const std::string& paymentId,
+        const std::string& acquirerRef,
+        int32_t feeBps,
+        const std::string& idempotencyKey,
+        const std::string& requestId,
+        const std::string& traceparent,
+        const domain::CreatePaymentRequest& req
+    );
+
     db::PgPool& pool_;
     acquirer::AcquirerClient& acquirer_;
     ledger::LedgerService& ledger_service_;
