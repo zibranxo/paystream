@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Zap, Plus, ChevronLeft, ChevronRight, RotateCcw, RefreshCw } from 'lucide-react';
+import { Zap, Plus, ChevronLeft, ChevronRight, RotateCcw, RefreshCw, Search } from 'lucide-react';
 import { useMerchant } from '../context/MerchantContext';
 import { ApiError, apiClient, generateIdempotencyKey } from '../lib/api';
 import { formatMinorCurrency, parseIntegerInput } from '../lib/money';
@@ -62,8 +62,11 @@ export function PaymentsExplorer() {
   const [stormProgress, setStormProgress] = useState<IdempotencyStormProgress | null>(null);
   const [stormRunning, setStormRunning] = useState(false);
 
-  // Audit Drawer state
+  // Audit Drawer & direct ID lookup state
   const [selectedPayment, setSelectedPayment] = useState<PaymentResponse | null>(null);
+  const [lookupIdInput, setLookupIdInput] = useState('');
+  const [lookupError, setLookupError] = useState<string | null>(null);
+  const [lookupPending, setLookupPending] = useState(false);
 
   const paymentsQuery = useQuery({
     queryKey: ['payments', apiKey, statusFilter, limit, currentCursor],
@@ -135,6 +138,24 @@ export function PaymentsExplorer() {
   const handleResetPagination = () => {
     setCursorHistory([]);
     setCurrentCursor(null);
+  };
+
+  const handleLookupPayment = async () => {
+    const trimmed = lookupIdInput.trim();
+    if (!trimmed) {
+      setLookupError('Enter a payment UUID to look up.');
+      return;
+    }
+    setLookupPending(true);
+    setLookupError(null);
+    try {
+      const found = await apiClient.getPayment(apiKey, trimmed);
+      setSelectedPayment(found);
+    } catch (err) {
+      setLookupError(err instanceof ApiError ? `${err.code}: ${err.message}` : (err as Error).message);
+    } finally {
+      setLookupPending(false);
+    }
   };
 
   const handleStorm = async () => {
@@ -357,6 +378,31 @@ export function PaymentsExplorer() {
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            <form
+              className="flex items-center gap-1.5"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void handleLookupPayment();
+              }}
+            >
+              <input
+                type="text"
+                aria-label="Search payment ID"
+                value={lookupIdInput}
+                onChange={(e) => setLookupIdInput(e.target.value)}
+                placeholder="Search payment_id (UUID)..."
+                className="w-56 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-white focus:border-sky-500 focus:outline-none"
+              />
+              <button
+                type="submit"
+                disabled={lookupPending}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800 disabled:opacity-50"
+              >
+                <Search className="h-3.5 w-3.5" />
+                Lookup
+              </button>
+            </form>
+
             <label htmlFor="filter-status" className="sr-only">
               Status filter
             </label>
@@ -398,6 +444,12 @@ export function PaymentsExplorer() {
             </button>
           </div>
         </div>
+
+        {lookupError && (
+          <div className="border-b border-rose-800/60 bg-rose-950/50 px-5 py-2 font-mono text-xs text-rose-200">
+            {lookupError}
+          </div>
+        )}
 
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">

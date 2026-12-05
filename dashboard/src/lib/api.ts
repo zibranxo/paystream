@@ -3,6 +3,7 @@ import {
   ChaosConfigRequest,
   CreatePaymentRequest,
   CreateWebhookEndpointRequest,
+  DevTelemetryDto,
   ErrorEnvelope,
   IdempotencyStormProgress,
   LedgerTxnDto,
@@ -349,6 +350,14 @@ export const apiClient = {
       path: '/v1/dev/chaos',
       apiKey,
       body,
+    });
+    return res.data;
+  },
+
+  async getDevTelemetry(apiKey: string): Promise<DevTelemetryDto> {
+    const res = await requestJson<DevTelemetryDto>({
+      path: '/v1/dev/telemetry',
+      apiKey,
     });
     return res.data;
   },

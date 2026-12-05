@@ -242,3 +242,12 @@ export interface IdempotencyStormProgress {
   uniquePaymentIds: string[];
   idempotencyKey: string;
 }
+
+export interface DevTelemetryDto {
+  circuit_breaker_state: 'CLOSED' | 'OPEN' | 'HALF_OPEN' | 'UNKNOWN';
+  ledger_imbalance_minor: number;
+  outbox_lag_seconds: number;
+  cache_hits: number;
+  cache_misses: number;
+  cache_hit_ratio_pct: number;
+}
