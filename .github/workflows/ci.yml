@@ -26,12 +26,17 @@ jobs:
             mingw-w64-ucrt-x86_64-openssl
       - name: Configure and Build C++ Core
         run: |
-          cmake -S core -B core/build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          PREFIX_M="$(cygpath -m "$MINGW_PREFIX")"
+          cmake -S core -B core/build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$PREFIX_M" \
+            -DOPENSSL_ROOT_DIR="$PREFIX_M" \
+            -DPostgreSQL_ROOT="$PREFIX_M" \
+            -DCMAKE_IGNORE_PREFIX_PATH="C:/Program Files;C:/Program Files (x86);C:/Strawberry"
           cmake --build core/build -j
       - name: Run Core Unit Tests
         run: |
           ldd core/build/paystream_core_unit_tests.exe | awk '/\/ucrt64\/bin\//{print $3}' | xargs -r cp -t core/build/
-          ./core/build/paystream_core_unit_tests.exe
           ctest --test-dir core/build -R unit --output-on-failure
 
   core-integration:
