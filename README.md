@@ -17,8 +17,9 @@ Built as a disciplined polyglot monorepo running natively on **Windows** (`C++20
 7. [Empirical Performance Engineering](#7-empirical-performance-engineering)
 8. [Repository Layout & Module Guide](#8-repository-layout--module-guide)
 9. [REST API & Error Contract Reference](#9-rest-api--error-contract-reference)
-10. [Windows-Native Quickstart & Verification](#10-windows-native-quickstart--verification)
-11. [Architecture Decision Records & Specs](#11-architecture-decision-records--specs)
+10. [How to Use PayStream (Quickstart & Walkthrough)](#10-how-to-use-paystream-quickstart--walkthrough)
+11. [Verified Test Coverage & Benchmarks](#11-verified-test-coverage--benchmarks)
+12. [Architecture Decision Records & Specs](#12-architecture-decision-records--specs)
 
 ---
 
@@ -474,16 +475,21 @@ All `/v1/*` requests require `Authorization: Bearer sk_test_...`; mutating payme
 
 ---
 
-## 10. Windows-Native Quickstart & Verification
+## 10. How to Use PayStream (Quickstart & Walkthrough)
 
-### Prerequisites (Windows)
+### Option A: Windows-Native Stack (Recommended)
+
+**Prerequisites:**
 * **PostgreSQL 17** (`C:\Program Files\PostgreSQL\17\bin`, `lib\libpq.lib`, OpenSSL 3)
 * **MSYS2 MinGW-w64 GCC 14+ & GNU Make** (`C:\msys64\mingw64\bin\g++.exe`, `C:\msys64\usr\bin\make.exe`)
-* **CMake 3.20+** (`C:\Program Files\CMake\bin\cmake.exe`)
-* **Node.js 22+ & npm**
+* **CMake 3.20+** & **Node.js 22+ / npm**
 
-### 1. Start PostgreSQL 17 & Build/Test C++20 `core`
+**1. Install Node dependencies (first time only) & start PostgreSQL 17 + C++ Core:**
 ```powershell
+cd simulator; npm install; cd ..
+cd gateway;   npm install; cd ..
+cd dashboard; npm install; cd ..
+
 .\scripts\pg-local.ps1 -Action start
 
 cmake -S core -B core/build -G "MSYS Makefiles" `
@@ -491,25 +497,134 @@ cmake -S core -B core/build -G "MSYS Makefiles" `
   -DCMAKE_CXX_COMPILER="C:/msys64/mingw64/bin/g++.exe" `
   -DCMAKE_BUILD_TYPE=Release
 cmake --build core/build -j
-ctest --test-dir core/build --output-on-failure
 ```
 
-### 2. Run Full Live Stack, Smoke Test & 10-Suite E2E Verification
+**2. Launch all 5 services with one command:**
 ```powershell
-.\scripts\start-stack.ps1       # Starts simulator (:4001), core-api (:8080), core-worker (:8081), gateway (:3000), dashboard (:5173)
-.\scripts\smoke-test.ps1        # Exercises health, auth -> capture -> refund -> ledger -> settlement -> recon
-node tests/e2e/verify_all.mjs   # Runs all 10 black-box concurrency, chaos, SSRF/HMAC & accounting suites
+.\scripts\start-stack.ps1
+```
+
+| Service | URL | Purpose |
+| :--- | :--- | :--- |
+| **Operational Cockpit (`dashboard`)** | `http://127.0.0.1:5173` | Interactive React UI for payments, audit drawers, chaos, webhooks & recon |
+| **Edge Gateway (`gateway`)** | `http://127.0.0.1:3000` | Public merchant API (`/v1/*`), Swagger/health (`/readyz`), Prometheus (`/metrics`) |
+| **C++ Core API (`core --mode api`)** | `http://127.0.0.1:8080` | Internal ACID engine & Prometheus (`/metrics`) |
+| **C++ Core Worker (`core --mode worker`)** | `http://127.0.0.1:8081` | Inquiry, outbox relay, webhook dispatch, audit & auth-expiry worker |
+| **Acquirer Simulator (`simulator`)** | `http://127.0.0.1:4001` | Deterministic upstream card acquirer + chaos fault injector |
+
+To stop everything later (including local PostgreSQL):
+```powershell
 .\scripts\stop-stack.ps1 -StopPostgres
 ```
+To wipe the local PostgreSQL data directory cleanly and start fresh:
+```powershell
+.\scripts\pg-local.ps1 -Action reset
+```
 
-### Seeded Test Merchants (`V005__dev_seed.sql`)
+---
+
+### Option B: Docker Compose (Full Stack + Redis + Prometheus + Grafana)
+
+If you have Docker Desktop installed and want Redis, Prometheus (`:9090`), and Grafana (`:3001`) alongside the application services:
+```powershell
+docker compose up --build
+```
+* **Grafana:** `http://localhost:3001` (pre-provisioned PayStream dashboard; anonymous viewer enabled or `admin` / `admin`)
+* **Prometheus:** `http://localhost:9090`
+
+---
+
+### Interactive Walkthrough: Using the Dashboard & API
+
+#### 1. Seeded Test Merchants (`V005__dev_seed.sql`)
 
 | Merchant | Currency | Fee (`fee_bps`) | Rate Limit | Bearer API Key |
 | :--- | :---: | :---: | :---: | :--- |
 | **Alpha Commerce** | `INR` | `200` (2.00%) | `50 rps` / `100 burst` | `Bearer sk_test_m01_alpha_secret_12345` |
 | **Beta Retail** | `USD` | `250` (2.50%) | `20 rps` / `40 burst` | `Bearer sk_test_m02_beta_secret_67890` |
 
-### Latest Verified Test Coverage
+#### 2. Explore via the React Dashboard (`http://127.0.0.1:5173`)
+* **Payments Explorer:** Create payments with magic tokens (`tok_approve`, `tok_timeout_after`, `tok_decline_funds`), filter by status using keyset pagination, launch the **100x Idempotency Storm Lab**, and click any row to open the **Audit Drawer** showing the FSM event timeline side-by-side with balanced double-entry ledger postings.
+* **Settlements & Recon:** Trigger a T+1 settlement payout batch (`POST /v1/settlements/run`), run 3-way reconciliation against simulator CSVs (`POST /v1/reconciliation/run`), inspect the 6 break classifications, and resolve discrepancies with balanced `RECON_ADJUSTMENT` postings.
+* **Webhooks Console:** Register webhook endpoints (notice `127.0.0.1` / `169.254.169.254` are dead-lettered as `ssrf_blocked`, while `localhost` is allowlisted for local testing via `WEBHOOK_ALLOW_HOSTS=localhost`), inspect delivery attempts, and replay dead-lettered events.
+* **Chaos & Telemetry:** Toggle simulator latency (`delay_ms`), error rate (`error_rate_pct`), or socket drops (`drop_after_commit`), and watch the C++ `CircuitBreaker` state (`CLOSED -> OPEN -> HALF_OPEN`), cache hit ratio, and ledger imbalance telemetry update live.
+
+#### 3. Exercise the Payment Lifecycle via API (`curl` / PowerShell)
+
+**Create & authorize a payment (`MANUAL` capture):**
+```powershell
+$headers = @{
+  "Authorization"   = "Bearer sk_test_m01_alpha_secret_12345"
+  "Content-Type"    = "application/json"
+  "Idempotency-Key" = "demo-pay-001"
+}
+$pay = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:3000/v1/payments" -Headers $headers -Body '{
+  "order_reference": "ord_demo_001",
+  "amount_minor": 100000,
+  "currency": "INR",
+  "capture_method": "MANUAL",
+  "payment_token": "tok_approve"
+}'
+$pay | ConvertTo-Json
+```
+
+**Capture, partially refund, and inspect the double-entry ledger:**
+```powershell
+# 1. Capture full authorized amount (100000 paise = ₹1,000.00)
+Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:3000/v1/payments/$($pay.id)/capture" `
+  -Headers @{ "Authorization" = "Bearer sk_test_m01_alpha_secret_12345"; "Content-Type" = "application/json"; "Idempotency-Key" = "demo-cap-001" } `
+  -Body '{}'
+
+# 2. Issue a partial refund of 30000 paise
+Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:3000/v1/payments/$($pay.id)/refunds" `
+  -Headers @{ "Authorization" = "Bearer sk_test_m01_alpha_secret_12345"; "Content-Type" = "application/json"; "Idempotency-Key" = "demo-ref-001" } `
+  -Body '{"amount_minor": 30000, "reason": "partial_return"}'
+
+# 3. Verify FSM events & balanced ledger postings (SUM(D) == SUM(C))
+Invoke-RestMethod -Uri "http://127.0.0.1:3000/v1/payments/$($pay.id)/events" `
+  -Headers @{ "Authorization" = "Bearer sk_test_m01_alpha_secret_12345" } | ConvertTo-Json -Depth 5
+Invoke-RestMethod -Uri "http://127.0.0.1:3000/v1/payments/$($pay.id)/ledger" `
+  -Headers @{ "Authorization" = "Bearer sk_test_m01_alpha_secret_12345" } | ConvertTo-Json -Depth 5
+```
+
+**Test ambiguous timeout recovery (`tok_timeout_after`) & SSRF-guarded webhooks:**
+```powershell
+# Returns 202 PENDING_ACQUIRER; C++ worker reconciles it to AUTHORIZED (~2-5s) with charge_count === 1
+Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:3000/v1/payments" `
+  -Headers @{ "Authorization" = "Bearer sk_test_m01_alpha_secret_12345"; "Content-Type" = "application/json"; "Idempotency-Key" = "demo-timeout-001" } `
+  -Body '{"order_reference":"ord_to_001","amount_minor":25000,"currency":"INR","capture_method":"MANUAL","payment_token":"tok_timeout_after"}'
+
+# Trigger settlement & 3-way reconciliation for today's UTC date
+$today = (Get-Date).ToUniversalTime().ToString("yyyy-MM-dd")
+Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:3000/v1/settlements/run" `
+  -Headers @{ "Authorization" = "Bearer sk_test_m01_alpha_secret_12345"; "Content-Type" = "application/json" } `
+  -Body (@{ settlement_date = $today } | ConvertTo-Json)
+Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:3000/v1/reconciliation/run" `
+  -Headers @{ "Authorization" = "Bearer sk_test_m01_alpha_secret_12345"; "Content-Type" = "application/json" } `
+  -Body (@{ settlement_date = $today } | ConvertTo-Json)
+```
+
+---
+
+## 11. Verified Test Coverage & Benchmarks
+
+### Running the Full Test & Benchmark Suites
+```powershell
+# 1. C++20 unit + PG17 concurrency & invariant suites (3/3 CTest executables)
+ctest --test-dir core/build --output-on-failure
+
+# 2. Node/React service suites
+cd simulator; npm test; cd ..
+cd gateway;   npm test; cd ..
+cd dashboard; npm test; cd ..
+
+# 3. Live stack smoke check & 10-suite black-box E2E harness
+.\scripts\smoke-test.ps1
+node tests/e2e/verify_all.mjs
+
+# 4. Optional: 500k-row Pareto benchmark driver
+node loadtest/bench_driver.mjs
+```
 
 | Suite | Command | Result |
 | :--- | :--- | :---: |
@@ -518,10 +633,11 @@ node tests/e2e/verify_all.mjs   # Runs all 10 black-box concurrency, chaos, SSRF
 | C++ PG17 Integration (Phases 3–6) | `ctest -R paystream_core_integration_phase3_6_tests` | **7/7 checks passed** (Tier-2 idempotency, inquiry, outbox/SSRF/HMAC/replay, settlement, 6 recon breaks, audit, auth expiry) |
 | Node / React Suites | `npm test` in `simulator/`, `gateway/`, `dashboard/` | **6/6**, **9/9**, **3/3** passed |
 | Black-Box Live Stack E2E | `node tests/e2e/verify_all.mjs` | **10/10 suites passed** (`33.94s`) |
+| GitHub Actions CI | `.github/workflows/ci.yml` | **5/5 jobs green** (`core`, `core-integration`, `gateway`, `simulator`, `dashboard`) |
 
 ---
 
-## 11. Architecture Decision Records & Specs
+## 12. Architecture Decision Records & Specs
 
 * **Revised C++20 Architecture Plan:** [docs/CPP_ARCHITECTURE_PLAN.md](docs/CPP_ARCHITECTURE_PLAN.md)
 * **OpenAPI 3.1 Contract:** [docs/api/openapi.yaml](docs/api/openapi.yaml)
