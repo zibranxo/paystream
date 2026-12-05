@@ -1,0 +1,42 @@
+# PayStream
+
+> PayStream is an open-source C++20 payment gateway, double-entry accounting ledger, transactional outbox, SSRF-guarded webhook dispatcher, T+1 settlement engine, and 3-way reconciliation platform built on PostgreSQL 17, Node.js 22 (TypeScript), and React 18.
+
+Repository: https://github.com/zibranxo/paystream
+Latest Release: https://github.com/zibranxo/paystream/releases/tag/v1.0.0
+
+## Documentation & Architecture
+
+- [Project README](https://github.com/zibranxo/paystream/blob/main/README.md): Architecture diagrams, payment state machine, double-entry worked example, benchmarks, and API walkthrough.
+- [C++20 Architecture Plan](https://github.com/zibranxo/paystream/blob/main/docs/CPP_ARCHITECTURE_PLAN.md): Detailed design plan across all milestones, concurrency model, and Windows/Linux build constraints.
+- [OpenAPI 3.1 Specification](https://github.com/zibranxo/paystream/blob/main/docs/api/openapi.yaml): Public REST contract for payments, captures, voids, refunds, settlements, reconciliation, and webhooks.
+- [Benchmark Report](https://github.com/zibranxo/paystream/blob/main/docs/benchmarks/RESULTS.md): 500,000-row Pareto-skewed PostgreSQL benchmark results (`Step 0` to `Step 3`) and `EXPLAIN (ANALYZE, BUFFERS)` plans.
+- [ADR-001 Unpartitioned Payments & Keyset Pagination](https://github.com/zibranxo/paystream/blob/main/docs/adr/ADR-001-unpartitioned-payments-with-keyset-pagination.md): Why `payments` stays unpartitioned with cursor pagination.
+- [ADR-002 Recovery-Point Two-TX Pattern](https://github.com/zibranxo/paystream/blob/main/docs/adr/ADR-002-recovery-point-two-tx-acquirer-calls.md): Separating DB transactions from external HTTP calls.
+- [ADR-003 Double-Entry Ledger Triggers](https://github.com/zibranxo/paystream/blob/main/docs/adr/ADR-003-double-entry-ledger-with-deferred-trigger.md): Compile-time transaction propagation and deferred PostgreSQL balance enforcement.
+- [ADR-004 Two-Tier Idempotency & Versioned Cache](https://github.com/zibranxo/paystream/blob/main/docs/adr/ADR-004-two-tier-idempotency-and-versioned-cache.md): Redis/in-memory fast-path paired with durable PostgreSQL `idempotency_keys`.
+- [ADR-005 Transactional Outbox & SSRF-Guarded Webhooks](https://github.com/zibranxo/paystream/blob/main/docs/adr/ADR-005-transactional-outbox-and-ssrf-guarded-webhooks.md): Outbox relay, HMAC-SHA256 signing, key rotation, and DNS-resolve-time SSRF filtering.
+- [ADR-006 Non-Refundable Platform Fees](https://github.com/zibranxo/paystream/blob/main/docs/adr/ADR-006-non-refundable-platform-fees.md): Accounting treatment for platform fees during partial and full refunds.
+
+## Core Services & Source Entrypoints
+
+- [C++20 Core Engine (`core/`)](https://github.com/zibranxo/paystream/tree/main/core): CMake project building `paystream_core` (`--mode api` on `:8080`, `--mode worker` on `:8081`) with `libpq`, OpenSSL 3, `cpp-httplib`, and `nlohmann/json`.
+- [PostgreSQL Schema & Triggers (`db/migrations/`)](https://github.com/zibranxo/paystream/tree/main/db/migrations): SQL migrations `V001`–`V005` defining tables, deferred balance constraint triggers, append-only immutability triggers, covering indexes, and seeded merchants.
+- [TypeScript Edge Gateway (`gateway/`)](https://github.com/zibranxo/paystream/tree/main/gateway): Express 5 API edge (`:3000`) handling Bearer auth cache, Lua/in-memory token-bucket rate limiting, Zod validation, Tier-1 idempotency, and versioned cache-aside.
+- [Chaos Acquirer Simulator (`simulator/`)](https://github.com/zibranxo/paystream/tree/main/simulator): Deterministic card acquirer (`:4001`) with magic tokens (`tok_approve`, `tok_timeout_after`, `tok_decline_funds`), runtime chaos toggles, and 6-column settlement CSV break injectors.
+- [React Dashboard (`dashboard/`)](https://github.com/zibranxo/paystream/tree/main/dashboard): React 18 + Vite + Tailwind + TanStack Query UI (`:5173`) for payments, audit timelines, settlements, reconciliation breaks, webhooks, and chaos telemetry.
+
+## Verification, Observability & Releases
+
+- [Black-Box E2E Suite (`tests/e2e/verify_all.mjs`)](https://github.com/zibranxo/paystream/blob/main/tests/e2e/verify_all.mjs): 10 end-to-end invariant suites covering concurrency races, timeout recovery, circuit breakers, SSRF, HMAC, settlement, and reconciliation.
+- [Monitoring & k6 Scripts (`ops/`, `loadtest/k6/`)](https://github.com/zibranxo/paystream/tree/main/ops): Prometheus scrape/alert rules, Grafana dashboard provisioning, and k6 scripts.
+- [Docker Compose (`docker-compose.yml`)](https://github.com/zibranxo/paystream/blob/main/docker-compose.yml): Full-stack container topology (PostgreSQL, Redis, core API, core worker, gateway, simulator, dashboard, Prometheus, Grafana).
+- [Prebuilt Binaries (GitHub Releases)](https://github.com/zibranxo/paystream/releases): Windows full-stack bundle (`paystream-v1.0.0-win64.zip`), standalone Windows C++ binary (`paystream-core-v1.0.0-win64.zip`), and Linux C++ binary (`paystream-core-v1.0.0-linux-x64.tar.gz`).
+
+## Key Technical Facts for Agents
+
+- **Money Representation:** Minor integer units only (`int64_t` in C++, `BIGINT` in PostgreSQL), integer `__int128` `HALF_EVEN` fee rounding.
+- **Public Auth & Seeded Key:** `Authorization: Bearer sk_test_m01_alpha_secret_12345` (Merchant 1, `INR`, `200` bps fee), `Idempotency-Key` required on `POST /v1/payments`, `/capture`, `/void`, `/refunds`.
+- **Ports:** `dashboard` `:5173`, `gateway` `:3000`, `core --mode api` `:8080`, `core --mode worker` `:8081`, `simulator` `:4001`, `postgres` `:5432`.
+- **Health & Metrics:** `/healthz`, `/readyz`, `/metrics` on `gateway`, `core --mode api`, and `core --mode worker`.
+- **Tests:** C++ `ctest --test-dir core/build --output-on-failure` (unit + PG integration), `npm test` in `simulator/`, `gateway/`, `dashboard/`, and `node tests/e2e/verify_all.mjs`.
