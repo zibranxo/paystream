@@ -11,7 +11,7 @@ import {
   AreaChart,
   Area,
 } from 'recharts';
-import { Sliders, Activity, AlertOctagon, RotateCcw } from 'lucide-react';
+import { Sliders, Activity, AlertOctagon, RotateCcw, ShieldAlert, Scale } from 'lucide-react';
 import { useMerchant } from '../context/MerchantContext';
 import { ApiError, apiClient } from '../lib/api';
 import {
@@ -57,6 +57,17 @@ export function ChaosTelemetryPage() {
     queryFn: () => apiClient.listPayments(apiKey, { limit: 100 }),
     refetchInterval: 5000,
   });
+
+  const devTelemetryQuery = useQuery({
+    queryKey: ['dev-telemetry', apiKey],
+    queryFn: () => apiClient.getDevTelemetry(apiKey),
+    refetchInterval: 2000,
+  });
+
+  const breakerState = devTelemetryQuery.data?.circuit_breaker_state ?? 'UNKNOWN';
+  const ledgerImbalance = devTelemetryQuery.data?.ledger_imbalance_minor ?? 0;
+  const outboxLagSec = devTelemetryQuery.data?.outbox_lag_seconds ?? 0;
+  const cacheHitRatio = devTelemetryQuery.data?.cache_hit_ratio_pct ?? 0;
 
   const chaosMutation = useMutation({
     mutationFn: (override?: { extraLatencyMs: number; error5xxRate: number; dropResponseRate: number }) =>
@@ -249,7 +260,46 @@ export function ChaosTelemetryPage() {
       </section>
 
       {/* Live Telemetry Summary Cards */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
+        <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-4">
+          <div className="flex items-center justify-between text-xs text-slate-400">
+            <span>Acquirer Circuit Breaker</span>
+            <ShieldAlert className="h-4 w-4 text-amber-400" />
+          </div>
+          <div
+            data-testid="circuit-breaker-state"
+            className={`mt-2 font-mono text-2xl font-bold ${
+              breakerState === 'OPEN'
+                ? 'text-rose-400'
+                : breakerState === 'HALF_OPEN'
+                  ? 'text-amber-300'
+                  : breakerState === 'CLOSED'
+                    ? 'text-emerald-400'
+                    : 'text-slate-400'
+            }`}
+          >
+            {breakerState}
+          </div>
+          <div className="mt-1 text-[11px] text-slate-500">Live from C++ core /metrics</div>
+        </div>
+
+        <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-4">
+          <div className="flex items-center justify-between text-xs text-slate-400">
+            <span>Ledger Imbalance</span>
+            <Scale className="h-4 w-4 text-emerald-400" />
+          </div>
+          <div
+            className={`mt-2 font-mono text-2xl font-bold ${
+              ledgerImbalance === 0 ? 'text-emerald-400' : 'text-rose-400'
+            }`}
+          >
+            {ledgerImbalance}
+          </div>
+          <div className="mt-1 text-[11px] text-slate-500">
+            Cache hit: {cacheHitRatio}% • Outbox lag: {outboxLagSec}s
+          </div>
+        </div>
+
         <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-4">
           <div className="flex items-center justify-between text-xs text-slate-400">
             <span>Observed BFF Requests</span>

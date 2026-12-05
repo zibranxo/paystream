@@ -9,6 +9,19 @@ describe('PayStream Dashboard App smoke test', () => {
       'fetch',
       vi.fn(async (input: RequestInfo | URL) => {
         const url = String(input);
+        if (url.includes('/v1/dev/telemetry')) {
+          return new Response(
+            JSON.stringify({
+              circuit_breaker_state: 'CLOSED',
+              ledger_imbalance_minor: 0,
+              outbox_lag_seconds: 0,
+              cache_hits: 5,
+              cache_misses: 1,
+              cache_hit_ratio_pct: 83,
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
         if (url.includes('/v1/payments')) {
           return new Response(JSON.stringify({ data: [], next_cursor: null, has_more: false }), {
             status: 200,
@@ -33,6 +46,7 @@ describe('PayStream Dashboard App smoke test', () => {
 
     expect(screen.getByText('PayStream Operational Cockpit')).toBeInTheDocument();
     expect(screen.getByLabelText('Merchant:')).toBeInTheDocument();
+    expect(screen.getByLabelText('Search payment ID')).toBeInTheDocument();
 
     // Switch merchant
     const select = screen.getByLabelText('Merchant:') as HTMLSelectElement;
@@ -55,6 +69,7 @@ describe('PayStream Dashboard App smoke test', () => {
     fireEvent.click(screen.getByRole('tab', { name: /Chaos & Telemetry/i }));
     await waitFor(() => {
       expect(screen.getByText('Simulator Chaos Controls')).toBeInTheDocument();
+      expect(screen.getByTestId('circuit-breaker-state')).toHaveTextContent('CLOSED');
     });
     expect(screen.getByText(/paystream_circuitbreaker_state/i)).toBeInTheDocument();
     expect(screen.queryByText(/Resilience4j/i)).not.toBeInTheDocument();
