@@ -477,7 +477,14 @@ All `/v1/*` requests require `Authorization: Bearer sk_test_...`; mutating payme
 
 ## 10. How to Use PayStream (Quickstart & Walkthrough)
 
-### Option A: Windows-Native Stack (Recommended)
+### Option A: Download Pre-Built GitHub Release (Windows / Linux)
+
+Pre-built release bundles are published on **[GitHub Releases](https://github.com/zibranxo/paystream/releases)**:
+* `paystream-v*-win64.zip` — Full Windows bundle (`paystream_core.exe` + runtime DLLs + migrations + prebuilt `gateway`, `simulator`, `dashboard/dist` + `scripts/`). Requires only **PostgreSQL 17** and **Node.js 22+**: unzip and run `.\scripts\start-stack.ps1`.
+* `paystream-core-v*-win64.zip` — Standalone Windows C++20 engine (`paystream_core.exe` + runtime DLLs + `db/migrations/`).
+* `paystream-core-v*-linux-x64.tar.gz` — Standalone Linux C++20 engine (`paystream_core` + `db/migrations/`).
+
+### Option B: Build from Source on Windows (Recommended for Development)
 
 **Prerequisites:**
 * **PostgreSQL 17** (`C:\Program Files\PostgreSQL\17\bin`, `lib\libpq.lib`, OpenSSL 3)
@@ -523,7 +530,7 @@ To wipe the local PostgreSQL data directory cleanly and start fresh:
 
 ---
 
-### Option B: Docker Compose (Full Stack + Redis + Prometheus + Grafana)
+### Option C: Docker Compose (Full Stack + Redis + Prometheus + Grafana)
 
 If you have Docker Desktop installed and want Redis, Prometheus (`:9090`), and Grafana (`:3001`) alongside the application services:
 ```powershell
