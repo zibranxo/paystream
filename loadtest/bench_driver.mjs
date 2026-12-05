@@ -186,39 +186,46 @@ function captureExplainPlans(opts, fixtures) {
     "to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'), " +
     "to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')";
 
+  const listCols =
+    "p.id::text, p.merchant_id::text, p.order_reference, p.amount_minor, p.captured_minor, p.refunded_minor, " +
+    "p.currency, p.capture_method, p.status, p.acquirer_ref, NULL::text, NULL::text, " +
+    "'{}'::text, p.version, " +
+    "to_char(p.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'), " +
+    "to_char(p.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')";
+
   const plans = {};
 
   plans.list_offset_5000 = runPsql(
     opts.databaseUrl,
     `EXPLAIN (ANALYZE, BUFFERS)
-     SELECT ${paymentCols}
-     FROM payments
-     WHERE merchant_id = '${MERCHANT_1_ID}'::uuid
-       AND status = 'CAPTURED'
-     ORDER BY created_at DESC, id DESC
+     SELECT ${listCols}
+     FROM payments p
+     WHERE p.merchant_id = '${MERCHANT_1_ID}'::uuid
+       AND p.status = 'CAPTURED'
+     ORDER BY p.created_at DESC, p.id DESC
      LIMIT 51 OFFSET ${opts.listOffset};`
   );
 
   plans.list_keyset_cursor_at_5000 = runPsql(
     opts.databaseUrl,
     `EXPLAIN (ANALYZE, BUFFERS)
-     SELECT ${paymentCols}
-     FROM payments
-     WHERE merchant_id = '${MERCHANT_1_ID}'::uuid
-       AND status = 'CAPTURED'
-       AND (created_at, id) < ('${fixtures.cursorRow[1]}'::timestamptz, '${fixtures.cursorRow[0]}'::uuid)
-     ORDER BY created_at DESC, id DESC
+     SELECT ${listCols}
+     FROM payments p
+     WHERE p.merchant_id = '${MERCHANT_1_ID}'::uuid
+       AND p.status = 'CAPTURED'
+       AND (p.created_at, p.id) < ('${fixtures.cursorRow[1]}'::timestamptz, '${fixtures.cursorRow[0]}'::uuid)
+     ORDER BY p.created_at DESC, p.id DESC
      LIMIT 51;`
   );
 
   plans.list_keyset_page1 = runPsql(
     opts.databaseUrl,
     `EXPLAIN (ANALYZE, BUFFERS)
-     SELECT ${paymentCols}
-     FROM payments
-     WHERE merchant_id = '${MERCHANT_1_ID}'::uuid
-       AND status = 'CAPTURED'
-     ORDER BY created_at DESC, id DESC
+     SELECT ${listCols}
+     FROM payments p
+     WHERE p.merchant_id = '${MERCHANT_1_ID}'::uuid
+       AND p.status = 'CAPTURED'
+     ORDER BY p.created_at DESC, p.id DESC
      LIMIT 51;`
   );
 

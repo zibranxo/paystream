@@ -15,6 +15,14 @@ const char* kPaymentColumns =
     "to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'), "
     "to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')";
 
+// Narrow projection strictly covered by V004 INCLUDE indexes (enables Index-Only Scan with Heap Fetches: 0)
+const char* kPaymentListColumns =
+    "p.id::text, p.merchant_id::text, p.order_reference, p.amount_minor, p.captured_minor, p.refunded_minor, "
+    "p.currency, p.capture_method, p.status, p.acquirer_ref, NULL::text, NULL::text, "
+    "'{}'::text, p.version, "
+    "to_char(p.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'), "
+    "to_char(p.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')";
+
 domain::PaymentDto mapPaymentRow(const db::PgResult& res, int row) {
     domain::PaymentDto dto;
     dto.id = res.getString(row, 0);
@@ -419,22 +427,22 @@ domain::PaymentListDto PaymentRepository::listPaymentsKeyset(
 
     int fetchLimit = limit + 1;
     std::vector<std::optional<std::string>> params;
-    std::string sql = std::string("SELECT ") + kPaymentColumns + " FROM payments WHERE merchant_id = $1::uuid ";
+    std::string sql = std::string("SELECT ") + kPaymentListColumns + " FROM payments p WHERE p.merchant_id = $1::uuid ";
     params.push_back(merchantId);
 
     int nextParam = 2;
     if (statusFilter.has_value() && !statusFilter->empty()) {
-        sql += "AND status = $" + std::to_string(nextParam++) + " ";
+        sql += "AND p.status = $" + std::to_string(nextParam++) + " ";
         params.push_back(*statusFilter);
     }
     if (cursor.has_value()) {
         std::string cParam = "$" + std::to_string(nextParam++);
         std::string iParam = "$" + std::to_string(nextParam++);
-        sql += "AND (created_at, id) < (" + cParam + "::timestamptz, " + iParam + "::uuid) ";
+        sql += "AND (p.created_at, p.id) < (" + cParam + "::timestamptz, " + iParam + "::uuid) ";
         params.push_back(cursor->created_at_iso);
         params.push_back(cursor->id);
     }
-    sql += "ORDER BY created_at DESC, id DESC LIMIT $" + std::to_string(nextParam++) + "::int";
+    sql += "ORDER BY p.created_at DESC, p.id DESC LIMIT $" + std::to_string(nextParam++) + "::int";
     params.push_back(std::to_string(fetchLimit));
 
     auto res = conn.execParams(sql.c_str(), params);
@@ -468,17 +476,17 @@ domain::PaymentListDto PaymentRepository::listPaymentsOffset(
 ) {
     int fetchLimit = limit + 1;
     std::vector<std::optional<std::string>> params;
-    std::string sql = std::string("SELECT ") + kPaymentColumns + " FROM payments WHERE merchant_id = $1::uuid ";
+    std::string sql = std::string("SELECT ") + kPaymentListColumns + " FROM payments p WHERE p.merchant_id = $1::uuid ";
     params.push_back(merchantId);
 
     int nextParam = 2;
     if (statusFilter.has_value() && !statusFilter->empty()) {
-        sql += "AND status = $" + std::to_string(nextParam++) + " ";
+        sql += "AND p.status = $" + std::to_string(nextParam++) + " ";
         params.push_back(*statusFilter);
     }
     std::string limitParam = "$" + std::to_string(nextParam++);
     std::string offsetParam = "$" + std::to_string(nextParam++);
-    sql += "ORDER BY created_at DESC, id DESC LIMIT " + limitParam + "::int OFFSET " + offsetParam + "::int";
+    sql += "ORDER BY p.created_at DESC, p.id DESC LIMIT " + limitParam + "::int OFFSET " + offsetParam + "::int";
     params.push_back(std::to_string(fetchLimit));
     params.push_back(std::to_string(offset));
 
