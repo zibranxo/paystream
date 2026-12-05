@@ -1,0 +1,134 @@
+{
+  "annotations": { "list": [] },
+  "editable": true,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 0,
+  "id": null,
+  "links": [],
+  "panels": [
+    {
+      "id": 1,
+      "title": "Gateway Request Rate (RPS)",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 0 },
+      "targets": [
+        {
+          "expr": "sum(rate(paystream_gateway_http_duration_seconds_count[1m])) by (route)",
+          "legendFormat": "{{route}}"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Gateway 5xx Error Rate (%)",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 8, "x": 8, "y": 0 },
+      "targets": [
+        {
+          "expr": "100 * sum(rate(paystream_gateway_http_duration_seconds_count{status_code=~\"5..\"}[1m])) / clamp_min(sum(rate(paystream_gateway_http_duration_seconds_count[1m])), 0.001)",
+          "legendFormat": "5xx %"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Gateway p50 / p95 / p99 Latency (s)",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 8, "x": 16, "y": 0 },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.50, sum(rate(paystream_gateway_http_duration_seconds_bucket[1m])) by (le))",
+          "legendFormat": "p50"
+        },
+        {
+          "expr": "histogram_quantile(0.95, sum(rate(paystream_gateway_http_duration_seconds_bucket[1m])) by (le))",
+          "legendFormat": "p95"
+        },
+        {
+          "expr": "histogram_quantile(0.99, sum(rate(paystream_gateway_http_duration_seconds_bucket[1m])) by (le))",
+          "legendFormat": "p99"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Acquirer Circuit Breaker State",
+      "type": "stat",
+      "gridPos": { "h": 6, "w": 6, "x": 0, "y": 8 },
+      "targets": [
+        {
+          "expr": "paystream_circuitbreaker_state{name=\"acquirer\"}",
+          "legendFormat": "{{state}}"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "title": "Status Cache Hit Ratio (%)",
+      "type": "stat",
+      "gridPos": { "h": 6, "w": 6, "x": 6, "y": 8 },
+      "targets": [
+        {
+          "expr": "100 * sum(rate(paystream_status_cache_total{outcome=\"hit\"}[5m])) / clamp_min(sum(rate(paystream_status_cache_total{outcome=~\"hit|miss\"}[5m])), 0.001)",
+          "legendFormat": "hit %"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "title": "Outbox Oldest Unpublished Lag (s)",
+      "type": "gauge",
+      "gridPos": { "h": 6, "w": 6, "x": 12, "y": 8 },
+      "targets": [
+        {
+          "expr": "paystream_outbox_oldest_unpublished_seconds",
+          "legendFormat": "lag_sec"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "title": "Ledger Imbalance (Minor Units — Must Be 0)",
+      "type": "stat",
+      "gridPos": { "h": 6, "w": 6, "x": 18, "y": 8 },
+      "targets": [
+        {
+          "expr": "sum(abs(paystream_ledger_imbalance_minor))",
+          "legendFormat": "imbalance"
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "title": "Webhook Delivery Outcomes",
+      "type": "timeseries",
+      "gridPos": { "h": 7, "w": 12, "x": 0, "y": 14 },
+      "targets": [
+        {
+          "expr": "sum(rate(paystream_webhook_deliveries_total[1m])) by (status)",
+          "legendFormat": "{{status}}"
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "title": "Open Reconciliation Breaks by Type",
+      "type": "bargauge",
+      "gridPos": { "h": 7, "w": 12, "x": 12, "y": 14 },
+      "targets": [
+        {
+          "expr": "paystream_recon_open_breaks",
+          "legendFormat": "{{break_type}}"
+        }
+      ]
+    }
+  ],
+  "refresh": "5s",
+  "schemaVersion": 39,
+  "style": "dark",
+  "tags": ["paystream", "fintech", "observability"],
+  "time": { "from": "now-15m", "to": "now" },
+  "title": "PayStream Operational Overview",
+  "uid": "paystream-overview",
+  "version": 1
+}

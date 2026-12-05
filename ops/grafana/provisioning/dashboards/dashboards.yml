@@ -1,0 +1,11 @@
+apiVersion: 1
+
+providers:
+  - name: PayStream
+    orgId: 1
+    folder: PayStream
+    type: file
+    disableDeletion: false
+    updateIntervalSeconds: 15
+    options:
+      path: /etc/grafana/provisioning/dashboards
