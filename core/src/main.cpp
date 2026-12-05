@@ -16,6 +16,7 @@
 #include "reconciliation/ReconciliationService.hpp"
 #include "settlement/SettlementHandlers.hpp"
 #include "settlement/SettlementService.hpp"
+#include "worker/AuthExpirationJob.hpp"
 #include "worker/LedgerBalanceAuditJob.hpp"
 #include "worker/OutboxRelayJob.hpp"
 #include "worker/PendingAcquirerInquiryJob.hpp"
@@ -106,9 +107,12 @@ int main(int argc, char* argv[]) {
             paystream::worker::OutboxRelayJob outboxJob(pool, outboxRepo, &metrics, &logger);
             paystream::worker::WebhookDispatcherJob webhookJob(pool, webhookRepo, cfg, &metrics, &logger);
             paystream::worker::LedgerBalanceAuditJob auditJob(pool, ledgerRepo, metrics, &logger);
+            paystream::worker::AuthExpirationJob authExpiryJob(
+                pool, paymentRepo, cfg.auth_expiry_hours, &metrics, &logger
+            );
 
             paystream::worker::WorkerHost workerHost(
-                cfg, inquiryJob, outboxJob, webhookJob, auditJob, logger
+                cfg, inquiryJob, outboxJob, webhookJob, auditJob, authExpiryJob, logger
             );
 
             paystream::payment::PaymentHandlers::registerHealthRoutes(server, pool, serviceName, metrics);

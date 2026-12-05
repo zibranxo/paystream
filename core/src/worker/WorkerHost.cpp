@@ -10,6 +10,7 @@ WorkerHost::WorkerHost(
     OutboxRelayJob& outboxJob,
     WebhookDispatcherJob& webhookJob,
     LedgerBalanceAuditJob& auditJob,
+    AuthExpirationJob& authExpiryJob,
     common::Logger& logger
 )
     : cfg_(cfg),
@@ -17,6 +18,7 @@ WorkerHost::WorkerHost(
       outbox_job_(outboxJob),
       webhook_job_(webhookJob),
       audit_job_(auditJob),
+      auth_expiry_job_(authExpiryJob),
       logger_(logger) {}
 
 WorkerHost::~WorkerHost() {
@@ -62,6 +64,11 @@ void WorkerHost::start() {
     threads_.emplace_back([this]() {
         runLoop("LedgerBalanceAuditJob", cfg_.ledger_audit_poll_ms, [this]() {
             audit_job_.runOnce();
+        });
+    });
+    threads_.emplace_back([this]() {
+        runLoop("AuthExpirationJob", cfg_.auth_expiry_poll_ms, [this]() {
+            auth_expiry_job_.runOnce();
         });
     });
 }

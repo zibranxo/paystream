@@ -47,6 +47,7 @@ set(CORE_SOURCES
     src/worker/OutboxRelayJob.cpp
     src/worker/WebhookDispatcherJob.cpp
     src/worker/LedgerBalanceAuditJob.cpp
+    src/worker/AuthExpirationJob.cpp
     src/worker/WorkerHost.cpp
 )
 

@@ -19,6 +19,7 @@
 #include "reconciliation/ReconciliationService.hpp"
 #include "settlement/SettlementHandlers.hpp"
 #include "settlement/SettlementService.hpp"
+#include "worker/AuthExpirationJob.hpp"
 #include "worker/LedgerBalanceAuditJob.hpp"
 #include "worker/OutboxRelayJob.hpp"
 #include "worker/PendingAcquirerInquiryJob.hpp"
@@ -899,6 +900,60 @@ int main() {
             PS_CHECK(imb == 0);
         }
         std::cout << "[PASS] LedgerBalanceAuditJob & global ledger imbalance == 0\n";
+    }
+
+    // =========================================================================
+    // 7. AuthExpirationJob (AUTHORIZED -> EXPIRED after auth TTL)
+    // =========================================================================
+    {
+        auto staleAuth = paymentService.createPayment(
+            kMerchant1Id,
+            "idem_stale_auth_1",
+            "hash_stale_auth_1",
+            "req_stale_auth_1",
+            "00-00000000000000000000000000000071-0000000000000071-01",
+            domain::CreatePaymentRequest{"ord_stale_auth", 12000, "INR", domain::CaptureMethod::MANUAL, "tok_approve", {}}
+        );
+        PS_CHECK(staleAuth.status == 201);
+        std::string staleId = staleAuth.body["id"];
+
+        auto freshAuth = paymentService.createPayment(
+            kMerchant1Id,
+            "idem_fresh_auth_1",
+            "hash_fresh_auth_1",
+            "req_fresh_auth_1",
+            "00-00000000000000000000000000000072-0000000000000072-01",
+            domain::CreatePaymentRequest{"ord_fresh_auth", 12000, "INR", domain::CaptureMethod::MANUAL, "tok_approve", {}}
+        );
+        PS_CHECK(freshAuth.status == 201);
+        std::string freshId = freshAuth.body["id"];
+
+        {
+            auto conn = pool.acquire();
+            conn.execParams(
+                "UPDATE payments SET created_at = now() - interval '8 days' WHERE id = $1::uuid",
+                {staleId}
+            );
+        }
+
+        worker::AuthExpirationJob expiryJob(pool, paymentRepo, 168, &metrics, &logger);
+        int expiredCount = expiryJob.runOnce();
+        PS_CHECK(expiredCount == 1);
+
+        auto staleAfter = paymentService.getPayment(kMerchant1Id, staleId);
+        auto freshAfter = paymentService.getPayment(kMerchant1Id, freshId);
+        PS_CHECK(staleAfter.status == "EXPIRED");
+        PS_CHECK(freshAfter.status == "AUTHORIZED");
+
+        {
+            auto conn = pool.acquire();
+            auto obRes = conn.execParams(
+                "SELECT event_type FROM outbox_events WHERE aggregate_id = $1::uuid ORDER BY id DESC LIMIT 1",
+                {staleId}
+            );
+            PS_CHECK(obRes.rows() == 1 && obRes.getString(0, 0) == "payment.expired");
+        }
+        std::cout << "[PASS] AuthExpirationJob transitions stale AUTHORIZED -> EXPIRED + outbox\n";
     }
 
     std::cout << "ALL PHASE 3-6 INTEGRATION TESTS PASSED\n";

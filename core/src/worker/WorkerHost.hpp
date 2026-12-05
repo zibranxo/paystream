@@ -2,6 +2,7 @@
 
 #include "common/Config.hpp"
 #include "common/Logger.hpp"
+#include "worker/AuthExpirationJob.hpp"
 #include "worker/LedgerBalanceAuditJob.hpp"
 #include "worker/OutboxRelayJob.hpp"
 #include "worker/PendingAcquirerInquiryJob.hpp"
@@ -23,6 +24,7 @@ public:
         OutboxRelayJob& outboxJob,
         WebhookDispatcherJob& webhookJob,
         LedgerBalanceAuditJob& auditJob,
+        AuthExpirationJob& authExpiryJob,
         common::Logger& logger
     );
     ~WorkerHost();
@@ -39,6 +41,7 @@ private:
     OutboxRelayJob& outbox_job_;
     WebhookDispatcherJob& webhook_job_;
     LedgerBalanceAuditJob& audit_job_;
+    AuthExpirationJob& auth_expiry_job_;
     common::Logger& logger_;
 
     std::atomic<bool> running_{false};
