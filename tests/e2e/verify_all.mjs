@@ -712,8 +712,15 @@ async function testWebhooksHmacSsrfAndReplay() {
     }
 
     assert.equal(settledDeliveries.dRecv.status, 'DELIVERED');
-    assert.equal(receivedDeliveries.length, 1, 'Expected 1 webhook HTTP delivery on local receiver');
-    const firstDelivery = receivedDeliveries[0];
+    const matchingDeliveries = () =>
+      receivedDeliveries.filter((d) => d.parsed?.data?.id === paymentId);
+    const beforeReplayDeliveries = matchingDeliveries();
+    assert.equal(
+      beforeReplayDeliveries.length,
+      1,
+      `Expected 1 webhook HTTP delivery on local receiver for payment ${paymentId}, got ${beforeReplayDeliveries.length}`
+    );
+    const firstDelivery = beforeReplayDeliveries[0];
     assert.equal(
       firstDelivery.verification.ok,
       true,
@@ -752,7 +759,7 @@ async function testWebhooksHmacSsrfAndReplay() {
     await pollUntil(
       'replayed webhook delivery received and marked DELIVERED',
       async () => {
-        if (receivedDeliveries.length < 2) return null;
+        if (matchingDeliveries().length < 2) return null;
         const listRes = await httpRequest(`${CONFIG.gatewayUrl}/v1/webhook-deliveries`, {
           headers: gwHeaders(CONFIG.alphaKey),
         });
@@ -763,9 +770,15 @@ async function testWebhooksHmacSsrfAndReplay() {
       400
     );
 
-    assert.equal(receivedDeliveries[1].verification.ok, true);
+    const afterReplayDeliveries = matchingDeliveries();
     assert.equal(
-      receivedDeliveries[1].parsed?.id,
+      afterReplayDeliveries.length,
+      2,
+      `Expected 2 webhook HTTP deliveries after replay for payment ${paymentId}, got ${afterReplayDeliveries.length}`
+    );
+    assert.equal(afterReplayDeliveries[1].verification.ok, true);
+    assert.equal(
+      afterReplayDeliveries[1].parsed?.id,
       originalEventId,
       'Replayed webhook delivery must preserve identical event.id'
     );
