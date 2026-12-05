@@ -32,26 +32,36 @@ flowchart LR
     UI["React Operational Cockpit (:5173)"] -->|"REST (BFF)"| GW
 
     subgraph Edge["Node.js 22 + TypeScript Edge"]
-        GW["gateway (:3000)<br/>1. Request-ID & traceparent<br/>2. Bearer API-Key Auth Cache<br/>3. Token-Bucket Rate Limiter<br/>4. Strict Integer Zod Validation<br/>5. Tier-1 Idempotency & Versioned Cache"]
+        GW["gateway (:3000)<br/>1. Request-ID and traceparent<br/>2. Bearer API-Key Auth Cache<br/>3. Token-Bucket Rate Limiter<br/>4. Strict Integer Zod Validation<br/>5. Tier-1 Idempotency and Versioned Cache"]
     end
 
-    GW <--> REDIS[("Redis / InMemoryRedisGatewayClient<br/>token_bucket.lua · idem:* · versioned_cache_set.lua")]
+    GW <--> REDIS[("Redis or InMemoryRedisGatewayClient<br/>token_bucket.lua / idem:* / versioned_cache_set.lua")]
     GW -->|"Internal REST + X-Merchant-Id + traceparent"| API
 
-    subgraph CoreCpp["C++20 Single Binary: paystream_core.exe (libpq + OpenSSL 3 + httplib)"]
-        API["--mode api (:8080)<br/>Payment FSM · Recovery-Point 2-TX<br/>Double-Entry Ledger · Tier-2 Idempotency<br/>Bulkhead + CircuitBreaker · /metrics"]
-        WK["--mode worker (:8081)<br/>PendingAcquirerInquiryJob · OutboxRelayJob<br/>WebhookDispatcherJob · AuthExpirationJob<br/>LedgerBalanceAuditJob · /metrics"]
+    subgraph CoreCpp["C++20 Binary: paystream_core.exe (libpq + OpenSSL 3 + httplib)"]
+        API["--mode api (:8080)<br/>Payment FSM and Recovery-Point 2-TX<br/>Double-Entry Ledger and Tier-2 Idempotency<br/>Bulkhead + CircuitBreaker + /metrics"]
+        WK["--mode worker (:8081)<br/>PendingAcquirerInquiryJob and OutboxRelayJob<br/>WebhookDispatcherJob and AuthExpirationJob<br/>LedgerBalanceAuditJob and /metrics"]
     end
 
-    API <--> PG[("PostgreSQL 17 (:5432)<br/>Payments · Ledger · Idempotency<br/>Outbox · Settlements · Recon")]
+    API <--> PG[("PostgreSQL 17 (:5432)<br/>Payments / Ledger / Idempotency<br/>Outbox / Settlements / Recon")]
     WK <--> PG
 
-    API -->|"Bulkhead (50) + CircuitBreaker + Safe Retry"| SIM["simulator (:4001)<br/>Magic Tokens · Chaos Toggles<br/>6-Col CSV & 6 Break Injectors"]
-    WK -->|"Inquiry GET /sim/authorizations & CSV"| SIM
+    API -->|"Bulkhead (50) + CircuitBreaker + Safe Retry"| SIM["simulator (:4001)<br/>Magic Tokens and Chaos Toggles<br/>6-Col CSV and 6 Break Injectors"]
+    WK -->|"Inquiry GET /sim/authorizations and CSV"| SIM
     WK -->|"HMAC-SHA256 + SsrfGuard"| HOOK["Merchant Webhook Receiver"]
 
-    PROM["Prometheus (:9090)"] -.->|"Scrapes /metrics"| GW & API & WK
+    PROM["Prometheus (:9090)"] -.->|"Scrapes /metrics"| GW
+    PROM -.->|"Scrapes /metrics"| API
+    PROM -.->|"Scrapes /metrics"| WK
     GRAF["Grafana (:3001)"] -.-> PROM
+
+    style GW fill:#0f3b57,stroke:#38bdf8,color:#f8fafc
+    style API fill:#14452f,stroke:#34d399,color:#f8fafc
+    style WK fill:#14452f,stroke:#34d399,color:#f8fafc
+    style PG fill:#1e293b,stroke:#94a3b8,color:#f8fafc
+    style REDIS fill:#451a1a,stroke:#f87171,color:#f8fafc
+    style SIM fill:#422c0c,stroke:#fbbf24,color:#f8fafc
+    style UI fill:#2e1f4d,stroke:#a78bfa,color:#f8fafc
 ```
 
 ### Strict Ownership Matrix
@@ -74,17 +84,17 @@ Every payment transition is validated in C++ by `PaymentStateMachine::assertLega
 
 ```mermaid
 stateDiagram-v2
-    [*] --> PENDING_ACQUIRER: "Tx 1: initiate (unique acquirer_ref)"
-    PENDING_ACQUIRER --> AUTHORIZED: "Acquirer approved (MANUAL)"
-    PENDING_ACQUIRER --> CAPTURED: "Acquirer approved (AUTOMATIC) + CAPTURE ledger"
-    PENDING_ACQUIRER --> FAILED: "Acquirer declined / circuit open / inquiry exhausted"
-    AUTHORIZED --> CAPTURED: "POST /capture (full or partial) + CAPTURE ledger"
-    AUTHORIZED --> VOIDED: "POST /void"
-    AUTHORIZED --> EXPIRED: "AuthExpirationJob (TTL elapsed, default 168h)"
-    CAPTURED --> PARTIALLY_REFUNDED: "POST /refunds (refunded_minor + amt < captured_minor)"
-    CAPTURED --> REFUNDED: "POST /refunds (refunded_minor + amt == captured_minor)"
-    PARTIALLY_REFUNDED --> PARTIALLY_REFUNDED: "POST /refunds (partial)"
-    PARTIALLY_REFUNDED --> REFUNDED: "POST /refunds (final remaining balance)"
+    [*] --> PENDING_ACQUIRER: Tx 1 initiate with unique acquirer_ref
+    PENDING_ACQUIRER --> AUTHORIZED: Acquirer approved MANUAL
+    PENDING_ACQUIRER --> CAPTURED: Acquirer approved AUTOMATIC + CAPTURE ledger
+    PENDING_ACQUIRER --> FAILED: Acquirer declined or circuit open or inquiry exhausted
+    AUTHORIZED --> CAPTURED: POST capture full or partial + CAPTURE ledger
+    AUTHORIZED --> VOIDED: POST void
+    AUTHORIZED --> EXPIRED: AuthExpirationJob after TTL elapsed
+    CAPTURED --> PARTIALLY_REFUNDED: POST refunds partial balance
+    CAPTURED --> REFUNDED: POST refunds full balance
+    PARTIALLY_REFUNDED --> PARTIALLY_REFUNDED: POST refunds partial balance
+    PARTIALLY_REFUNDED --> REFUNDED: POST refunds final remaining balance
     FAILED --> [*]
     VOIDED --> [*]
     EXPIRED --> [*]
@@ -102,13 +112,26 @@ stateDiagram-v2
 
 Every request to `/v1/*` executes through a fixed middleware chain before touching `core`:
 
-```text
-Incoming HTTP Request
-  ├─► 1. requestIdAndTraceMiddleware  (generates X-Request-Id, propagates/creates W3C traceparent)
-  ├─► 2. apiKeyAuthMiddleware         (parses Bearer sk_test_<prefix>_..., SHA-256 hash check, TTL cache)
-  ├─► 3. rateLimitMiddleware          (token_bucket.lua / in-memory bucket -> X-RateLimit-*, 429 Retry-After)
-  ├─► 4. zodValidationMiddleware      (strict integer minor-unit checks, UUID params, ISO currency)
-  └─► 5. idempotencyMiddleware (POST) (canonical sorted-JSON SHA-256 -> SET NX EX 30 -> 409 / 422 / Replay)
+```mermaid
+flowchart LR
+    REQ["POST /v1/... + Idempotency-Key"] --> M1["1. Request ID + traceparent"]
+    M1 --> M2["2. Bearer Auth + SHA-256 Cache"]
+    M2 --> M3{"3. Token Bucket"}
+    M3 -->|"Empty"| E429["429 rate_limited + Retry-After"]
+    M3 -->|"Allowed"| M4{"4. Zod Integer Schema"}
+    M4 -->|"Invalid"| E400["400 validation_failed"]
+    M4 -->|"Valid"| M5{"5. Redis SET NX EX 30"}
+    M5 -->|"Mismatch hash"| E422["422 idempotency_key_reuse"]
+    M5 -->|"IN_PROGRESS"| E409["409 idempotency_in_progress"]
+    M5 -->|"COMPLETED"| REP["Cached Response (X-Idempotent-Replay: true)"]
+    M5 -->|"Acquired"| CORE["Forward to C++ Core API (Tier-2 PG Guard)"]
+
+    style E429 fill:#451a1a,stroke:#f87171,color:#f8fafc
+    style E400 fill:#451a1a,stroke:#f87171,color:#f8fafc
+    style E422 fill:#451a1a,stroke:#f87171,color:#f8fafc
+    style E409 fill:#422c0c,stroke:#fbbf24,color:#f8fafc
+    style REP fill:#0f3b57,stroke:#38bdf8,color:#f8fafc
+    style CORE fill:#14452f,stroke:#34d399,color:#f8fafc
 ```
 
 ### 3.2 Recovery-Point Pattern (2 Short DB Transactions) & Ambiguous Timeouts
@@ -138,7 +161,7 @@ sequenceDiagram
 
     API->>SIM: POST /sim/authorize (acquirer_ref) [Bulkhead + CircuitBreaker + Connect-Only Retry]
 
-    alt Happy Path (tok_approve -> 200 APPROVED)
+    alt Happy Path (tok_approve yields 200 APPROVED)
         SIM-->>API: 200 APPROVED
         rect rgb(24, 62, 48)
             Note over API,DB: Tx 2 (State + Ledger + Outbox + Idempotency)
@@ -149,25 +172,44 @@ sequenceDiagram
         API-->>GW: 201 Created
         GW->>GW: Cache idem:{m}:K1 COMPLETED + versioned status cache
         GW-->>M: 201 Created
-    else Ambiguous Read Timeout (tok_timeout_after -> acquirer approved, response dropped)
+    else Ambiguous Read Timeout (tok_timeout_after approves upstream, drops socket)
         SIM--xAPI: Read Timeout (1500ms) — NEVER retried!
         rect rgb(78, 52, 22)
             Note over API,DB: Tx 2 (Schedule Async Inquiry)
             API->>DB: UPDATE payments SET next_inquiry_at = now() + 5s WHERE status='PENDING_ACQUIRER'
             API->>DB: UPDATE idempotency_keys='COMPLETED' (202 body) + COMMIT
         end
-        API-->>GW: 202 Accepted (PENDING_ACQUIRER, NOT written to status cache)
+        API-->>GW: 202 Accepted (PENDING_ACQUIRER, skipped from status cache)
         GW-->>M: 202 Accepted
         loop Every 2s (Backoff: 5s, 15s, 45s, 2m, 5m)
-            WK->>DB: SELECT ... WHERE status='PENDING_ACQUIRER' FOR UPDATE SKIP LOCKED (lease 30s, COMMIT)
+            WK->>DB: SELECT ... WHERE status='PENDING_ACQUIRER' FOR UPDATE SKIP LOCKED (lease 30s)
             WK->>SIM: GET /sim/authorizations/{acquirer_ref}
             SIM-->>WK: 200 APPROVED
-            WK->>DB: Tx: PENDING_ACQUIRER -> AUTHORIZED + payment_events + outbox_events + COMMIT
+            WK->>DB: Tx: PENDING_ACQUIRER becomes AUTHORIZED + payment_events + outbox_events + COMMIT
         end
     end
 ```
 
-### 3.3 Acquirer Resilience & Concurrency Races
+### 3.3 Concurrent Partial Refund Ceiling & Acquirer Circuit Breaker
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant T1 as Thread A (Refund 30)
+    participant T2 as Thread B (Refund 30)
+    participant DB as PostgreSQL 17 (captured=50, refunded=0)
+    participant SIM as Simulator (:4001)
+
+    par Concurrent Tx 1 Reservations
+        T1->>DB: UPDATE payments SET refunded_minor = refunded_minor + 30 WHERE refunded_minor + 30 <= 50
+        T2->>DB: UPDATE payments SET refunded_minor = refunded_minor + 30 WHERE refunded_minor + 30 <= 50
+    end
+    DB-->>T1: 1 row updated (refunded_minor=30, PENDING refund inserted, COMMIT)
+    DB-->>T2: 0 rows updated (ceiling breached, return 422 amount_exceeds_limit)
+    T1->>SIM: POST /sim/refund (outside DB transaction)
+    SIM-->>T1: 200 SUCCEEDED
+    T1->>DB: Tx 2: Mark refund SUCCEEDED + REFUND ledger txn + outbox_events + COMMIT
+```
 
 * **Retry Predicate (`AcquirerClient`):** Up to `3` attempts (`150ms` exponential backoff + jitter) **only** on TCP connect failure or HTTP `502`/`503`/`504`. **Read timeouts and `4xx` declines are never retried**, preventing double charges when a charge succeeded upstream before a dropped socket.
 * **Bulkhead & Circuit Breaker:** `Bulkhead` caps concurrent acquirer calls (`50`, `100ms` wait). `CircuitBreaker` tracks a 20-call sliding window (`>= 10` min calls, `50%` failure or `60%` slow `> 1200ms`), trips `CLOSED -> OPEN` (`15s` fail-fast `503`), probes `5` calls in `HALF_OPEN`, and recovers to `CLOSED`.
@@ -229,6 +271,7 @@ Every significant payment state change writes an event to `outbox_events` inside
 
 ```mermaid
 sequenceDiagram
+    autonumber
     participant TX as Core API / Inquiry Tx
     participant DB as PostgreSQL 17
     participant RELAY as OutboxRelayJob (1s)
@@ -242,16 +285,16 @@ sequenceDiagram
 
     DISP->>DB: SELECT due webhook_deliveries FOR UPDATE OF wd SKIP LOCKED (lease 30s) + COMMIT
     DISP->>SSRF: validateAndResolve(url) [DNS lookup right before connect]
-    alt Loopback / Private / Link-Local / Metadata / ::ffff:* / 64:ff9b::/96
-        SSRF-->>DISP: Blocked (zero outbound socket connect()!)
-        DISP->>DB: mark DEAD_LETTERED (last_error='ssrf_blocked')
+    alt Blocked IP (Loopback, Private, Link-Local, Metadata, IPv4-mapped IPv6, NAT64)
+        SSRF-->>DISP: Rejected before socket connect()
+        DISP->>DB: Mark DEAD_LETTERED (last_error='ssrf_blocked')
     else Public or Allowlisted Dev Host
         SSRF-->>DISP: Resolved IP + Host header
-        DISP->>DST: POST raw JSON (no redirects, PayStream-Signature: t=...,v1=...)
+        DISP->>DST: POST raw JSON (no redirects, PayStream-Signature t=unix,v1=hex)
         alt HTTP 2xx
-            DISP->>DB: mark DELIVERED, consecutive_failures = 0
-        else Error / Timeout
-            DISP->>DB: attempts + 1 -> RETRYING (or DEAD_LETTERED at 5; disable endpoint at 20)
+            DISP->>DB: Mark DELIVERED and reset consecutive_failures = 0
+        else HTTP Error or Timeout
+            DISP->>DB: Increment attempts, set RETRYING (DEAD_LETTERED at 5, endpoint disabled at 20)
         end
     end
 ```
@@ -265,23 +308,33 @@ sequenceDiagram
 
 ```mermaid
 flowchart TD
-    S1["POST /v1/settlements/run"] --> S2["Find (merchant_id, currency) pairs with unsettled CAPTURE/REFUND ledger_txns"]
-    S2 --> S3["Per-merchant isolated DB Tx: sum LIABILITY:MERCHANT_PAYABLE:{m}:{ccy} (C - D)"]
+    S1["POST /v1/settlements/run"] --> S2["Find (merchant_id, currency) with unsettled CAPTURE/REFUND ledger_txns"]
+    S2 --> S3["Per-merchant isolated DB Tx: sum LIABILITY:MERCHANT_PAYABLE (C - D)"]
     S3 -->|"net_payout_minor <= 0"| S4["Skip (negative balance carries forward)"]
     S3 -->|"net_payout_minor > 0"| S5["INSERT settlements ON CONFLICT DO NOTHING + settlement_items"]
-    S5 --> S6["Post ACQUIRER_SETTLEMENT + MERCHANT_PAYOUT ledger txns -> status='PAID'"]
+    S5 --> S6["Post ACQUIRER_SETTLEMENT + MERCHANT_PAYOUT ledger txns -> PAID"]
 
     R1["POST /v1/reconciliation/run"] --> R2["Fetch simulator CSVs: target date + adjacent (-1/+1 day)"]
-    R2 --> R3["Load internal CAPTURE + REFUND (joined via payments.acquirer_ref) ledger rows"]
+    R2 --> R3["Load internal CAPTURE + REFUND rows (joined via payments.acquirer_ref)"]
     R3 --> R4{"Matching Ladder by (acquirer_ref, type)"}
     R4 -->|"CSV count > 1"| B1["DUPLICATE"]
-    R4 -->|"STALE_PENDING or found in -1/+1 day"| B2["TIMING_DIFFERENCE"]
+    R4 -->|"STALE_PENDING or adjacent day"| B2["TIMING_DIFFERENCE"]
     R4 -->|"amount_minor differs"| B3["AMOUNT_MISMATCH"]
     R4 -->|"fee_minor differs"| B4["FEE_MISMATCH"]
     R4 -->|"Only in internal ledger"| B5["MISSING_AT_ACQUIRER"]
     R4 -->|"Only in acquirer CSV"| B6["MISSING_INTERNALLY"]
     R4 -->|"Exact match"| M1["MATCHED"]
-    B1 & B2 & B3 & B4 & B5 & B6 --> R5["Persist recon_breaks (uq_recon_breaks_idempotent) -> Resolve via RECON_ADJUSTMENT"]
+
+    B1 --> R5["Persist recon_breaks (uq_recon_breaks_idempotent) -> Resolve via RECON_ADJUSTMENT"]
+    B2 --> R5
+    B3 --> R5
+    B4 --> R5
+    B5 --> R5
+    B6 --> R5
+
+    style M1 fill:#14452f,stroke:#34d399,color:#f8fafc
+    style S6 fill:#14452f,stroke:#34d399,color:#f8fafc
+    style R5 fill:#422c0c,stroke:#fbbf24,color:#f8fafc
 ```
 
 ---
@@ -291,6 +344,18 @@ flowchart TD
 Measured natively on **Windows 11** (AMD Ryzen 7 7840HS, 15.29 GiB RAM, PostgreSQL `17.6` default `128MB` `shared_buffers`) using the open-model `constant-arrival-rate` load driver ([bench_driver.mjs](loadtest/bench_driver.mjs)) against a **500,000-payment / 1,000,000-row Pareto-skewed dataset** ([seed.sql](loadtest/seed.sql), where top 5 merchants hold 40% of volume and Merchant 1 holds 100,000 rows).
 
 ### Open-Model 4-Step Optimization Ladder (`200 req/s`: 70% `GET /{id}` / 25% `GET /payments` / 5% `POST /payments`)
+
+```mermaid
+flowchart LR
+    S0["Step 0: Baseline (V003)<br/>Pool=10 · Cache=OFF<br/>p50 = 6021.92 ms · 75.3% err"] -->|"Add V004 Covering Indexes + Keyset"| S1["Step 1: Indexes + Keyset<br/>Pool=10 · Cache=OFF<br/>p50 = 3.37 ms · 0.00% err"]
+    S1 -->|"Tune PG Pool 10 -> 32"| S2["Step 2: Pool Tuned<br/>Pool=32 · Cache=OFF<br/>p50 = 3.29 ms · p95 = 9.68 ms"]
+    S2 -->|"Enable Versioned Cache + Single-Flight"| S3["Step 3: Versioned Cache<br/>Pool=32 · 100% Cache Hit<br/>p50 = 1.60 ms · GET p50 = 1.38 ms"]
+
+    style S0 fill:#451a1a,stroke:#f87171,color:#f8fafc
+    style S1 fill:#422c0c,stroke:#fbbf24,color:#f8fafc
+    style S2 fill:#0f3b57,stroke:#38bdf8,color:#f8fafc
+    style S3 fill:#14452f,stroke:#34d399,color:#f8fafc
+```
 
 | Step | Configuration | Achieved rps | p50 (ms) | p95 (ms) | p99 (ms) | Error % | Cache Hit % |
 | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
