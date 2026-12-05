@@ -30,6 +30,37 @@ jobs:
         shell: pwsh
         run: ctest --test-dir core/build -R unit --output-on-failure
 
+  core-integration:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: paystream
+          POSTGRES_PASSWORD: paystream
+          POSTGRES_DB: paystream_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U paystream -d paystream_test"
+          --health-interval=5s
+          --health-timeout=3s
+          --health-retries=10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install C++ Build Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake g++ libpq-dev libssl-dev
+      - name: Configure and Build C++ Core
+        run: |
+          cmake -S core -B core/build -DCMAKE_BUILD_TYPE=Release
+          cmake --build core/build -j
+      - name: Run Full C++ Core Unit & PostgreSQL Integration Suites
+        env:
+          TEST_DATABASE_URL: postgresql://paystream:paystream@127.0.0.1:5432/paystream_test
+        run: ctest --test-dir core/build --output-on-failure
+
   simulator:
     runs-on: ubuntu-latest
     steps:
