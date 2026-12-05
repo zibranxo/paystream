@@ -1,6 +1,7 @@
 export interface GatewayConfig {
   port: number;
   coreBaseUrl: string;
+  coreWorkerBaseUrl: string;
   simulatorBaseUrl: string;
   redisUrl?: string;
   corsOrigin: string;
@@ -16,6 +17,7 @@ export function loadConfig(overrides: Partial<GatewayConfig> = {}): GatewayConfi
   return {
     port: Number.isFinite(port) && port > 0 ? port : 3000,
     coreBaseUrl: (process.env.CORE_BASE_URL ?? 'http://127.0.0.1:8080').replace(/\/+$/, ''),
+    coreWorkerBaseUrl: (process.env.CORE_WORKER_BASE_URL ?? 'http://127.0.0.1:8081').replace(/\/+$/, ''),
     simulatorBaseUrl: (process.env.SIMULATOR_BASE_URL ?? 'http://127.0.0.1:4001').replace(/\/+$/, ''),
     redisUrl: process.env.REDIS_URL && process.env.REDIS_URL.trim().length > 0 ? process.env.REDIS_URL.trim() : undefined,
     corsOrigin: process.env.CORS_ORIGIN ?? 'http://localhost:5173',

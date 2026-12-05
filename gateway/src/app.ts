@@ -168,6 +168,7 @@ export function createGatewayApp(options: CreateAppOptions = {}): GatewayAppCont
       idempotency,
       paymentCache,
       redis,
+      metrics,
       logger,
     })
   );

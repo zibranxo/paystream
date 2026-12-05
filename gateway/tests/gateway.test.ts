@@ -66,6 +66,20 @@ function startMockCore(state: MockCoreState): Promise<{ url: string; close: () =
         return;
       }
 
+      if (req.method === 'GET' && url.pathname === '/metrics') {
+        res.writeHead(200, { 'Content-Type': 'text/plain; version=0.0.4' });
+        res.end(
+          [
+            'paystream_circuitbreaker_state{name="acquirer",state="closed"} 0',
+            'paystream_circuitbreaker_state{name="acquirer",state="open"} 1',
+            'paystream_circuitbreaker_state{name="acquirer",state="half_open"} 0',
+            'paystream_ledger_imbalance_minor{currency="INR"} 0',
+            'paystream_outbox_oldest_unpublished_seconds 2.5',
+          ].join('\n')
+        );
+        return;
+      }
+
       if (req.method === 'GET' && url.pathname === '/internal/v1/payments') {
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ data: [], next_cursor: null, has_more: false }));
@@ -572,5 +586,41 @@ describe('Gateway integration with InMemoryRedisGatewayClient & fallback', () =>
     expect(cachedAuthorized.body.status).toBe('AUTHORIZED');
     expect(cachedAuthorized.body.version).toBe(1);
     expect(mockState.getPaymentCalls).toBe(2);
+  });
+
+  it('aggregates live core circuit breaker, ledger imbalance, and cache hit ratio via GET /v1/dev/telemetry', async () => {
+    mockState.burstCapacity = 50;
+
+    // Trigger 1 cache miss + 1 cache hit first
+    await request(gw.app)
+      .get(`/v1/payments/${TEST_PAYMENT_ID}`)
+      .set('Authorization', `Bearer ${TEST_API_KEY}`);
+    await request(gw.app)
+      .get(`/v1/payments/${TEST_PAYMENT_ID}`)
+      .set('Authorization', `Bearer ${TEST_API_KEY}`);
+
+    const gwWithWorker = createGatewayApp({
+      config: {
+        coreBaseUrl: mockCore.url,
+        coreWorkerBaseUrl: mockCore.url,
+        redisUrl: undefined,
+      },
+      metrics: gw.metrics,
+      collectDefaultMetrics: false,
+    });
+    try {
+      const res = await request(gwWithWorker.app)
+        .get('/v1/dev/telemetry')
+        .set('Authorization', `Bearer ${TEST_API_KEY}`);
+      expect(res.status).toBe(200);
+      expect(res.body.circuit_breaker_state).toBe('OPEN');
+      expect(res.body.ledger_imbalance_minor).toBe(0);
+      expect(res.body.outbox_lag_seconds).toBe(2.5);
+      expect(res.body.cache_hits).toBe(1);
+      expect(res.body.cache_misses).toBe(1);
+      expect(res.body.cache_hit_ratio_pct).toBe(50);
+    } finally {
+      await gwWithWorker.close();
+    }
   });
 });

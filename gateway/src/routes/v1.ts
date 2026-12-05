@@ -20,6 +20,7 @@ import {
   zodValidationMiddleware,
 } from '../middleware/validate.js';
 import type { Logger } from '../telemetry/logger.js';
+import type { GatewayMetrics } from '../telemetry/metrics.js';
 import { sendError } from '../utils/errors.js';
 
 export interface V1RouterDeps {
@@ -29,6 +30,7 @@ export interface V1RouterDeps {
   idempotency: IdempotencyMiddleware;
   paymentCache: PaymentStatusCache;
   redis?: RedisGatewayClient;
+  metrics?: GatewayMetrics;
   logger: Logger;
 }
 
@@ -351,6 +353,77 @@ export function createV1Router(deps: V1RouterDeps): Router {
   router.get('/dev/chaos', handleSimProxy(() => '/sim/chaos'));
   router.get('/dev/stats', handleSimProxy(() => '/sim/stats'));
   router.get('/dev/stats/:ref', handleSimProxy((req) => `/sim/stats/${encodeURIComponent(paramString(req.params.ref))}`));
+
+  router.get(
+    '/dev/telemetry',
+    asyncHandler(async (_req: Request, res: Response) => {
+      const fetchMetricsText = async (url: string): Promise<string> => {
+        try {
+          const r = await fetch(url, { signal: AbortSignal.timeout(1000) });
+          return r.ok ? await r.text() : '';
+        } catch {
+          return '';
+        }
+      };
+
+      const [coreApiText, coreWorkerText] = await Promise.all([
+        fetchMetricsText(`${config.coreBaseUrl}/metrics`),
+        fetchMetricsText(`${config.coreWorkerBaseUrl}/metrics`),
+      ]);
+
+      let circuitBreakerState: 'CLOSED' | 'OPEN' | 'HALF_OPEN' | 'UNKNOWN' = 'UNKNOWN';
+      const cbRegex = /paystream_circuitbreaker_state\{[^}]*state="([^"]+)"[^}]*\}\s+([0-9.]+)/g;
+      for (const m of coreApiText.matchAll(cbRegex)) {
+        if (Number(m[2]) === 1) {
+          const upper = m[1].toUpperCase();
+          if (upper === 'CLOSED' || upper === 'OPEN' || upper === 'HALF_OPEN') {
+            circuitBreakerState = upper;
+          }
+        }
+      }
+
+      const ledgerSource = coreWorkerText || coreApiText;
+      let ledgerImbalanceMinor = 0;
+      const imbalanceRegex = /paystream_ledger_imbalance_minor\{[^}]*\}\s+(-?[0-9.]+)/g;
+      for (const m of ledgerSource.matchAll(imbalanceRegex)) {
+        const val = Math.abs(Number(m[1]));
+        if (Number.isFinite(val) && val > ledgerImbalanceMinor) {
+          ledgerImbalanceMinor = val;
+        }
+      }
+
+      let outboxLagSeconds = 0;
+      const outboxMatch = /paystream_outbox_oldest_unpublished_seconds\s+([0-9.]+)/.exec(ledgerSource);
+      if (outboxMatch) {
+        outboxLagSeconds = Number(outboxMatch[1]) || 0;
+      }
+
+      let cacheHits = 0;
+      let cacheMisses = 0;
+      if (deps.metrics) {
+        try {
+          const cacheMetric = await deps.metrics.statusCacheTotal.get();
+          for (const v of cacheMetric.values) {
+            if (v.labels.outcome === 'hit') cacheHits += v.value;
+            if (v.labels.outcome === 'miss') cacheMisses += v.value;
+          }
+        } catch {
+          // ignore metric snapshot errors
+        }
+      }
+      const cacheTotal = cacheHits + cacheMisses;
+      const cacheHitRatioPct = cacheTotal > 0 ? Math.round((cacheHits / cacheTotal) * 100) : 0;
+
+      res.status(200).json({
+        circuit_breaker_state: circuitBreakerState,
+        ledger_imbalance_minor: ledgerImbalanceMinor,
+        outbox_lag_seconds: outboxLagSeconds,
+        cache_hits: cacheHits,
+        cache_misses: cacheMisses,
+        cache_hit_ratio_pct: cacheHitRatioPct,
+      });
+    })
+  );
 
   if (process.env.NODE_ENV !== 'production' || process.env.ENABLE_DEV_ROUTES === 'true') {
     router.post(
