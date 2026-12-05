@@ -85,14 +85,19 @@ function Wait-ForHttp {
     throw "Timed out waiting for $Name at $Url`n$errTail"
 }
 
-# Start Simulator if entrypoint exists
-$SimEntry = Join-Path $RootDir "simulator\src\index.ts"
-if (Test-Path $SimEntry) {
+# Start Simulator if source or prebuilt dist entrypoint exists
+$SimSrc = Join-Path $RootDir "simulator\src\index.ts"
+$SimDist = Join-Path $RootDir "simulator\dist\index.js"
+if (Test-Path $SimSrc) {
     Write-Host "[2/6] Starting simulator on :4001..."
     Start-ManagedProcess -Name "simulator" -FilePath "cmd.exe" -ArgumentList @("/c", "npx tsx src/index.ts") -WorkingDirectory (Join-Path $RootDir "simulator")
     Wait-ForHttp -Name "simulator" -Url "http://127.0.0.1:4001/readyz"
+} elseif (Test-Path $SimDist) {
+    Write-Host "[2/6] Starting prebuilt simulator on :4001..."
+    Start-ManagedProcess -Name "simulator" -FilePath "node" -ArgumentList @("dist/index.js") -WorkingDirectory (Join-Path $RootDir "simulator")
+    Wait-ForHttp -Name "simulator" -Url "http://127.0.0.1:4001/readyz"
 } else {
-    throw "simulator/src/index.ts not found."
+    throw "simulator/src/index.ts or simulator/dist/index.js not found."
 }
 
 # Build and start C++ Core API & Worker
@@ -126,20 +131,32 @@ if (Test-Path $CoreExe) {
 }
 
 # Start Gateway
-$GwEntry = Join-Path $RootDir "gateway\src\index.ts"
-if (Test-Path $GwEntry) {
+$GwSrc = Join-Path $RootDir "gateway\src\index.ts"
+$GwDist = Join-Path $RootDir "gateway\dist\index.js"
+if (Test-Path $GwSrc) {
     Write-Host "[5/6] Starting gateway on :3000..."
     Start-ManagedProcess -Name "gateway" -FilePath "cmd.exe" -ArgumentList @("/c", "npx tsx src/index.ts") -WorkingDirectory (Join-Path $RootDir "gateway")
     Wait-ForHttp -Name "gateway" -Url "http://127.0.0.1:3000/readyz"
+} elseif (Test-Path $GwDist) {
+    Write-Host "[5/6] Starting prebuilt gateway on :3000..."
+    Start-ManagedProcess -Name "gateway" -FilePath "node" -ArgumentList @("dist/index.js") -WorkingDirectory (Join-Path $RootDir "gateway")
+    Wait-ForHttp -Name "gateway" -Url "http://127.0.0.1:3000/readyz"
 } else {
-    throw "gateway/src/index.ts not found."
+    throw "gateway/src/index.ts or gateway/dist/index.js not found."
 }
 
 # Start Dashboard unless -SkipDashboard is set
 $StartDashboard = (-not $SkipDashboard) -or $IncludeDashboard
-if ($StartDashboard -and (Test-Path (Join-Path $RootDir "dashboard\src\main.tsx"))) {
+$DashSrc = Join-Path $RootDir "dashboard\src\main.tsx"
+$DashDist = Join-Path $RootDir "dashboard\dist\index.html"
+if ($StartDashboard -and (Test-Path $DashSrc)) {
     Write-Host "[6/6] Starting dashboard on :5173..."
     Start-ManagedProcess -Name "dashboard" -FilePath "cmd.exe" -ArgumentList @("/c", "npm run dev -- --port 5173 --host 127.0.0.1") -WorkingDirectory (Join-Path $RootDir "dashboard")
+    Wait-ForHttp -Name "dashboard" -Url "http://127.0.0.1:5173/" -TimeoutSeconds 45
+} elseif ($StartDashboard -and (Test-Path $DashDist)) {
+    Write-Host "[6/6] Starting prebuilt dashboard static server on :5173..."
+    $staticJs = "import http from 'node:http'; import fs from 'node:fs'; import path from 'node:path'; const root=path.resolve('dist'); const mime={'.html':'text/html','.js':'application/javascript','.css':'text/css','.svg':'image/svg+xml','.png':'image/png','.json':'application/json'}; http.createServer((req,res)=>{const u=(req.url||'/').split('?')[0]; let f=path.join(root,u==='/'?'index.html':u); if(!fs.existsSync(f)||fs.statSync(f).isDirectory()) f=path.join(root,'index.html'); res.writeHead(200,{'Content-Type':mime[path.extname(f)]||'application/octet-stream'}); fs.createReadStream(f).pipe(res);}).listen(5173,'127.0.0.1');"
+    Start-ManagedProcess -Name "dashboard" -FilePath "node" -ArgumentList @("--input-type=module", "-e", $staticJs) -WorkingDirectory (Join-Path $RootDir "dashboard")
     Wait-ForHttp -Name "dashboard" -Url "http://127.0.0.1:5173/" -TimeoutSeconds 45
 } else {
     Write-Host "[6/6] Skipping dashboard startup."
