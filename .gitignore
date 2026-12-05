@@ -40,3 +40,7 @@ coverage/
 # Test & Benchmark Outputs (keep committed docs/benchmarks & loadtest/results)
 tmp/
 *.tmp
+
+# Local planning & brainstorming drafts (kept locally, excluded from GitHub)
+ideas/
+specs/
