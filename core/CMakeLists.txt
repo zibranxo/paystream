@@ -67,29 +67,48 @@ target_compile_definitions(paystream_core_lib
     PUBLIC
         CPPHTTPLIB_OPENSSL_SUPPORT
         CPPHTTPLIB_THREAD_POOL_COUNT=64
+        CPPHTTPLIB_LISTEN_BACKLOG=511
 )
 
 if(WIN32)
     set(PG17_ROOT "C:/Program Files/PostgreSQL/17" CACHE PATH "PostgreSQL 17 root directory")
-    target_include_directories(paystream_core_lib SYSTEM
-        PUBLIC
-            "${PG17_ROOT}/include"
-    )
     target_compile_definitions(paystream_core_lib
         PUBLIC
             _WIN32_WINNT=0x0A00
             WIN32_LEAN_AND_MEAN
             NOMINMAX
     )
-    target_link_libraries(paystream_core_lib
-        PUBLIC
-            "${PG17_ROOT}/lib/libpq.lib"
-            "${PG17_ROOT}/lib/libcrypto.lib"
-            "${PG17_ROOT}/lib/libssl.lib"
-            ws2_32
-            crypt32
-            bcrypt
-    )
+    if(EXISTS "${PG17_ROOT}/include/libpq-fe.h")
+        target_include_directories(paystream_core_lib SYSTEM
+            PUBLIC
+                "${PG17_ROOT}/include"
+        )
+        target_link_libraries(paystream_core_lib
+            PUBLIC
+                "${PG17_ROOT}/lib/libpq.lib"
+                "${PG17_ROOT}/lib/libcrypto.lib"
+                "${PG17_ROOT}/lib/libssl.lib"
+                ws2_32
+                crypt32
+                bcrypt
+        )
+    else()
+        find_package(PostgreSQL REQUIRED)
+        find_package(OpenSSL REQUIRED)
+        target_include_directories(paystream_core_lib SYSTEM
+            PUBLIC
+                ${PostgreSQL_INCLUDE_DIRS}
+        )
+        target_link_libraries(paystream_core_lib
+            PUBLIC
+                ${PostgreSQL_LIBRARIES}
+                OpenSSL::SSL
+                OpenSSL::Crypto
+                ws2_32
+                crypt32
+                bcrypt
+        )
+    endif()
 else()
     find_package(PostgreSQL REQUIRED)
     find_package(OpenSSL REQUIRED)
@@ -108,7 +127,7 @@ else()
 endif()
 
 function(paystream_copy_runtime_dlls target_name)
-    if(WIN32)
+    if(WIN32 AND EXISTS "${PG17_ROOT}/bin/libpq.dll")
         add_custom_command(TARGET ${target_name} POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
                 "${PG17_ROOT}/bin/libpq.dll"
