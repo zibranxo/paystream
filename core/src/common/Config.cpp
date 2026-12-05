@@ -148,6 +148,8 @@ Config Config::fromEnvAndArgs(int argc, char* argv[]) {
     cfg.outbox_poll_ms = std::max(50, getEnvInt("OUTBOX_POLL_MS", 1000));
     cfg.webhook_poll_ms = std::max(50, getEnvInt("WEBHOOK_POLL_MS", 1000));
     cfg.ledger_audit_poll_ms = std::max(100, getEnvInt("LEDGER_AUDIT_POLL_MS", 5000));
+    cfg.auth_expiry_poll_ms = std::max(100, getEnvInt("AUTH_EXPIRY_POLL_MS", 60000));
+    cfg.auth_expiry_hours = std::max(1, getEnvInt("AUTH_EXPIRY_HOURS", 168));
     cfg.webhook_timeout_ms = std::max(100, getEnvInt("WEBHOOK_TIMEOUT_MS", 5000));
 
     std::string whDelays = getEnvStr("WEBHOOK_RETRY_DELAYS_MS");

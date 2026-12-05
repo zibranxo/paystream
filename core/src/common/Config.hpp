@@ -33,6 +33,8 @@ struct Config {
     int outbox_poll_ms = 1000;
     int webhook_poll_ms = 1000;
     int ledger_audit_poll_ms = 5000;
+    int auth_expiry_poll_ms = 60000;
+    int auth_expiry_hours = 168;
     int webhook_timeout_ms = 5000;
     std::string webhook_retry_delays_ms = "10000,30000,120000,600000,1800000";
     std::string webhook_allow_hosts;
