@@ -1,0 +1,29 @@
+groups:
+  - name: paystream_critical
+    rules:
+      - alert: LedgerImbalanceDetected
+        expr: abs(paystream_ledger_imbalance_minor) > 0
+        for: 0m
+        labels:
+          severity: page
+        annotations:
+          summary: "CRITICAL: Double-entry ledger imbalance detected"
+          description: "Global debit minus credit balance for currency {{ $labels.currency }} is non-zero ({{ $value }})."
+
+      - alert: AcquirerCircuitBreakerOpen
+        expr: paystream_circuitbreaker_state{name="acquirer",state="open"} == 1
+        for: 30s
+        labels:
+          severity: warning
+        annotations:
+          summary: "Acquirer circuit breaker has been OPEN for > 30s"
+          description: "C++ core acquirer circuit breaker has remained OPEN for more than 30 seconds."
+
+      - alert: OutboxRelayLagHigh
+        expr: paystream_outbox_oldest_unpublished_seconds > 30
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Outbox relay lag exceeds 30 seconds"
+          description: "Oldest unpublished outbox event age is {{ $value }}s."
