@@ -1,31 +1,33 @@
-# PayStream — Fault-Tolerant C++20 Payment Gateway, Double-Entry Ledger & Settlement Platform
+# PayStream
 
-> **PayStream** is an engineering capability showcase modeling the internals of a Stripe/Razorpay-style payment processor: **atomic concurrency control, two-tier idempotency, Recovery-Point acquirer orchestration, an immutable double-entry ledger, SSRF-guarded signed webhooks, ledger-driven T+1 settlement, 3-way reconciliation, and empirical PostgreSQL query optimization.**
+PayStream is a C++20 payment gateway, double-entry ledger, and settlement engine built to mirror how real payment processors handle money safely under timeouts, retries, and concurrent requests.
 
-Built as a disciplined polyglot monorepo running natively on **Windows** (`C++20` + `Node.js 22 / TypeScript` + `React 18` + `PostgreSQL 17`), with Docker Compose, Prometheus/Grafana configs, k6 scripts, and GitHub Actions CI included.
+It runs natively on Windows (`C++20`, `Node.js 22 / TypeScript`, `React 18`, and `PostgreSQL 17`), and also includes Docker Compose, Prometheus/Grafana dashboards, k6 scripts, and GitHub Actions CI.
 
 ---
 
 ## Table of Contents
 
-1. [System Architecture & Runtime Boundaries](#1-system-architecture--runtime-boundaries)
-2. [Payment Finite State Machine (FSM)](#2-payment-finite-state-machine-fsm)
-3. [End-to-End Request & Failure Recovery Flows](#3-end-to-end-request--failure-recovery-flows)
-4. [Double-Entry Accounting Ledger & Database Schema](#4-double-entry-accounting-ledger--database-schema)
-5. [Transactional Outbox, Webhooks & SSRF Guard](#5-transactional-outbox-webhooks--ssrf-guard)
-6. [T+1 Settlement & 3-Way Reconciliation](#6-t1-settlement--3-way-reconciliation)
-7. [Empirical Performance Engineering](#7-empirical-performance-engineering)
-8. [Repository Layout & Module Guide](#8-repository-layout--module-guide)
-9. [REST API & Error Contract Reference](#9-rest-api--error-contract-reference)
+1. [How the Pieces Fit Together](#1-how-the-pieces-fit-together)
+2. [Payment State Machine](#2-payment-state-machine)
+3. [Request Flow & Handling Timeouts](#3-request-flow--handling-timeouts)
+4. [Double-Entry Ledger & Schema](#4-double-entry-ledger--schema)
+5. [Outbox, Webhooks & SSRF Checks](#5-outbox-webhooks--ssrf-checks)
+6. [T+1 Settlement & Reconciliation](#6-t1-settlement--reconciliation)
+7. [Query Tuning & Benchmark Results](#7-query-tuning--benchmark-results)
+8. [Repository Layout](#8-repository-layout)
+9. [REST API & Error Reference](#9-rest-api--error-reference)
 10. [How to Use PayStream (Quickstart & Walkthrough)](#10-how-to-use-paystream-quickstart--walkthrough)
-11. [Verified Test Coverage & Benchmarks](#11-verified-test-coverage--benchmarks)
-12. [Architecture Decision Records & Specs](#12-architecture-decision-records--specs)
+11. [Test Coverage & Running Checks](#11-test-coverage--running-checks)
+12. [Design Notes & ADRs](#12-design-notes--adrs)
 
 ---
 
-## 1. System Architecture & Runtime Boundaries
+## 1. How the Pieces Fit Together
 
-PayStream separates **I/O-bound edge orchestration** (`Node.js / TypeScript`), **ACID financial state & background workers** (`C++20` binary running in `--mode api` and `--mode worker`), **deterministic acquirer fault simulation** (`Node.js / TypeScript`), and an **operational cockpit** (`React 18`). **No two runtimes share write ownership of PostgreSQL tables.**
+Instead of cramming HTTP validation, card-network calls, and accounting into one process, PayStream splits responsibilities by what each runtime is good at: Node.js/TypeScript handles the public HTTP edge (`gateway`) and fake card acquirer (`simulator`), C++20 (`paystream_core.exe`) owns all PostgreSQL writes, money math, and background jobs (`--mode api` and `--mode worker`), and React powers the local dashboard.
+
+One important boundary: only the C++ core writes to PostgreSQL. The Node gateway never touches Postgres directly for payments or ledger rows.
 
 ```mermaid
 flowchart LR
@@ -65,9 +67,9 @@ flowchart LR
     style UI fill:#2e1f4d,stroke:#a78bfa,color:#f8fafc
 ```
 
-### Strict Ownership Matrix
+### Who Owns What
 
-| Deployable | Stack | Owns | Explicitly Forbidden From |
+| Deployable | Stack | Owns | Off-limits |
 | :--- | :--- | :--- | :--- |
 | **`gateway`** (`:3000`) | Node.js 22, TypeScript, Express 5, Zod, `ioredis` / `InMemoryRedisGatewayClient` | Bearer API-key lookup & TTL cache, Zod schema validation, Lua/in-memory token-bucket rate limiter, Tier-1 idempotency fast-path, versioned `GET /v1/payments/{id}` cache-aside with single-flight, Dashboard BFF | Writing to PostgreSQL directly; performing money/fee arithmetic; calling `simulator` directly for payments |
 | **`core` (`--mode api`, `:8080`)** | C++20, `libpq` (`PQexecParams`), OpenSSL 3, `cpp-httplib` (64 threads), `nlohmann/json` | Payment FSM, Recovery-Point 2-TX orchestration, Tier-2 durable PostgreSQL idempotency, double-entry ledger, transactional outbox writes, `Bulkhead`/`CircuitBreaker` acquirer client, settlement/recon/webhook APIs | Depending on Redis for financial correctness; using `float`/`double` for money; holding DB transactions across network I/O |
@@ -75,13 +77,13 @@ flowchart LR
 | **`simulator`** (`:4001`) | Node.js 22, TypeScript, Express | Deterministic magic-token responses, idempotent `/sim/*` store (`charge_count`), runtime chaos (`POST /sim/chaos`), 6-column settlement CSV & 6 break injectors | Reading or writing PayStream's PostgreSQL or Redis |
 | **`dashboard`** (`:5173`) | React 18, TypeScript, Vite, Tailwind, TanStack Query, Recharts | Payments Explorer (keyset pagination, ID lookup, 100x storm lab), Audit Drawer (FSM timeline + ledger side-by-side), Settlements & Recon Break Resolver, Webhooks Console, Chaos & Live Telemetry Panel | Bypassing `gateway`; computing currency math in floating-point (`BigInt` minor units only) |
 
-> **Redis Resilience Guarantee:** Redis is strictly an accelerator. When `REDIS_URL` is unset on Windows, `gateway` uses `InMemoryRedisGatewayClient` (including `flushAll()` for wipe testing); if a live Redis server fails mid-flight, `gateway` drops to a 50%-capacity local token bucket while PostgreSQL `idempotency_keys` prevents any duplicate charge.
+**What happens if Redis isn't running?** Redis here is only a cache and rate-limit accelerator, not a source of truth. When `REDIS_URL` is unset (the default for local Windows runs), `gateway` falls back to `InMemoryRedisGatewayClient`. If a live Redis server goes down mid-traffic, `gateway` drops to a 50%-capacity local token bucket while PostgreSQL's `idempotency_keys` table still stops any duplicate charges.
 
 ---
 
-## 2. Payment Finite State Machine (FSM)
+## 2. Payment State Machine
 
-Every payment transition is validated in C++ by `PaymentStateMachine::assertLegal(from, to)` **and** guarded in PostgreSQL by an atomic conditional `UPDATE ... WHERE id = $1 AND status = $expected` (incrementing `version` on every change) and recorded in the append-only `payment_events` table.
+Every status change is checked in two places: C++ validates the transition in `PaymentStateMachine::assertLegal(from, to)`, and PostgreSQL enforces it with a conditional `UPDATE ... WHERE id = $1 AND status = $expected` (bumping `version` each time) alongside a row in the append-only `payment_events` table.
 
 ```mermaid
 stateDiagram-v2
@@ -102,16 +104,18 @@ stateDiagram-v2
     REFUNDED --> [*]
 ```
 
-* **Settlement is intentionally decoupled from `payments.status`** ([ADR-001](docs/adr/ADR-001-unpartitioned-payments-with-keyset-pagination.md), [Architecture Plan](docs/CPP_ARCHITECTURE_PLAN.md)): a `CAPTURED` payment can settle on T+1 and later transition to `PARTIALLY_REFUNDED` on T+3 without losing state.
-* **Zero-row conditional update semantics:** If a concurrent race causes `UPDATE ... WHERE status = ...` to affect `0` rows, `core` inspects the row to distinguish `404 resource_not_found`, `422 amount_exceeds_limit`, or `409 invalid_state_transition`.
+A couple of deliberate choices here:
+
+* **Settlement doesn't overwrite `payments.status`** ([ADR-001](docs/adr/ADR-001-unpartitioned-payments-with-keyset-pagination.md), [Architecture Plan](docs/CPP_ARCHITECTURE_PLAN.md)). A payment captured today can be settled on T+1 and still be partially refunded on T+3 without state collisions.
+* When a concurrent `UPDATE ... WHERE status = ...` matches 0 rows, `core` reads the row to tell the caller why it lost: `404 resource_not_found`, `422 amount_exceeds_limit`, or `409 invalid_state_transition`.
 
 ---
 
-## 3. End-to-End Request & Failure Recovery Flows
+## 3. Request Flow & Handling Timeouts
 
-### 3.1 Edge Middleware Pipeline (`gateway`)
+### 3.1 Edge Pipeline (`gateway`)
 
-Every request to `/v1/*` executes through a fixed middleware chain before touching `core`:
+Before forwarding any `/v1/*` call to the C++ core, `gateway` runs it through auth, rate limiting, Zod validation, and Redis idempotency:
 
 ```mermaid
 flowchart LR
@@ -135,9 +139,15 @@ flowchart LR
     style CORE fill:#14452f,stroke:#34d399,color:#f8fafc
 ```
 
-### 3.2 Recovery-Point Pattern (2 Short DB Transactions) & Ambiguous Timeouts
+### 3.2 Two Short DB Transactions (Why We Never Hold Locks Over HTTP)
 
-`DbTransaction` is a non-copyable, non-movable RAII guard (`BEGIN` on construction, auto-`ROLLBACK` on destruction unless `commit()` is called). Neither `AcquirerClient` nor `WebhookDispatcherJob` accepts a `DbTransaction&`, making it **structurally impossible** to hold PostgreSQL locks or pool connections open across network I/O.
+Holding a Postgres transaction open while waiting on an external card acquirer is an easy way to starve your connection pool the moment an upstream provider slows down. To avoid that, `DbTransaction` is a non-copyable RAII wrapper (`BEGIN` on creation, auto-`ROLLBACK` if not committed), and neither `AcquirerClient` nor `WebhookDispatcherJob` takes a `DbTransaction&`. You literally cannot pass an open transaction across network I/O:
+
+1. **Tx 1** writes the `PENDING_ACQUIRER` payment and `idempotency_keys` row, then commits immediately.
+2. **HTTP call** goes out to `simulator` with no DB connection checked out.
+3. **Tx 2** acquires a connection, updates the final state (plus ledger and outbox rows), and commits.
+
+If the acquirer times out on read (`tok_timeout_after`), we don't blindly retry the charge—it might have succeeded right before the socket dropped. Instead we return `202 Accepted` (`PENDING_ACQUIRER`) and let the worker poll `GET /sim/authorizations/{acquirer_ref}` until it resolves.
 
 ```mermaid
 sequenceDiagram
@@ -191,7 +201,7 @@ sequenceDiagram
     end
 ```
 
-### 3.3 Concurrent Partial Refund Ceiling & Acquirer Circuit Breaker
+### 3.3 Concurrent Refunds, Retries & Circuit Breaking
 
 ```mermaid
 sequenceDiagram
@@ -212,19 +222,19 @@ sequenceDiagram
     T1->>DB: Tx 2: Mark refund SUCCEEDED + REFUND ledger txn + outbox_events + COMMIT
 ```
 
-* **Retry Predicate (`AcquirerClient`):** Up to `3` attempts (`150ms` exponential backoff + jitter) **only** on TCP connect failure or HTTP `502`/`503`/`504`. **Read timeouts and `4xx` declines are never retried**, preventing double charges when a charge succeeded upstream before a dropped socket.
-* **Bulkhead & Circuit Breaker:** `Bulkhead` caps concurrent acquirer calls (`50`, `100ms` wait). `CircuitBreaker` tracks a 20-call sliding window (`>= 10` min calls, `50%` failure or `60%` slow `> 1200ms`), trips `CLOSED -> OPEN` (`15s` fail-fast `503`), probes `5` calls in `HALF_OPEN`, and recovers to `CLOSED`.
-* **50x Capture & 100x Partial Refund Races:**
-  * Concurrent captures race on `WHERE id = $1 AND status = 'AUTHORIZED'`: **1** wins (`200 OK` + `CAPTURE` ledger txn), **49** get `409 invalid_state_transition`.
-  * Concurrent partial refunds race on Tx 1's atomic ceiling check `WHERE status IN ('CAPTURED','PARTIALLY_REFUNDED') AND refunded_minor + $amt <= captured_minor`: against a `50`-minor-unit capture, 100 parallel `1`-unit refunds yield **50** successes, **50** `422 amount_exceeds_limit`, `refunded_minor == 50`, and `status == REFUNDED`. On an upstream refund decline, Tx 2 releases the `refunded_minor` reservation cleanly.
+A few practical safeguards around upstream calls and concurrency:
+
+* **Only retry safe failures:** `AcquirerClient` retries up to 3 times (`150ms` exponential backoff + jitter) only on TCP connect failures or `502`/`503`/`504`. Read timeouts and `4xx` card declines are never retried, so we don't double-charge someone after a dropped socket.
+* **Bulkhead & Circuit Breaker:** `Bulkhead` caps in-flight acquirer calls at `50` (`100ms` wait). `CircuitBreaker` watches a 20-call sliding window (minimum 10 calls; trips at 50% failures or 60% slow calls over `1200ms`), opens for `15s` failing fast with `503`, then tests `5` calls in `HALF_OPEN` before closing again.
+* **Handling races in SQL:** If 50 requests try to capture the same `AUTHORIZED` payment at once, `WHERE id = $1 AND status = 'AUTHORIZED'` lets 1 win (`200 OK`) and returns `409 invalid_state_transition` to the other 49. For partial refunds, Tx 1 atomically checks `refunded_minor + $amt <= captured_minor`: running 100 parallel 1-unit refunds against a 50-unit capture produces 50 successes, 50 `422 amount_exceeds_limit` responses, and `status = REFUNDED`. If the upstream refund later declines, Tx 2 releases the reservation.
 
 ---
 
-## 4. Double-Entry Accounting Ledger & Database Schema
+## 4. Double-Entry Ledger & Schema
 
-All monetary amounts use `int64_t` / PostgreSQL `BIGINT` in minor units (`₹1,000.00` = `100000` paise) with `CHAR(3)` ISO-4217 currencies. Fee math uses `(__int128)amount_minor * fee_bps` with exact integer `HALF_EVEN` (banker's) rounding in [MoneyMath.cpp](core/src/domain/MoneyMath.cpp).
+Money is stored strictly as `int64_t` / PostgreSQL `BIGINT` minor units (for example, `₹1,000.00` = `100000` paise) with 3-letter ISO-4217 currency codes. Fee math uses `(__int128)amount_minor * fee_bps` with integer `HALF_EVEN` (banker's) rounding in [MoneyMath.cpp](core/src/domain/MoneyMath.cpp)—never `float` or `double`.
 
-### Schema Relationships
+### Schema Overview
 
 ```mermaid
 erDiagram
@@ -244,15 +254,15 @@ erDiagram
     RECON_RUNS ||--o{ RECON_BREAKS : detects
 ```
 
-### Compile-Time & Database-Enforced Ledger Invariants
+### How the Ledger Stays Balanced
 
-1. **Mandatory Transaction Propagation:** `LedgerService::postTransaction(DbTransaction& tx, ...)` requires a live `DbTransaction&` at compile time—ledger postings cannot commit outside the payment/settlement/recon state transition.
-2. **Balanced Transaction Trigger ([V002](db/migrations/V002__ledger_invariants_and_immutability.sql)):** `trg_enforce_balanced_ledger_txn` (`DEFERRABLE INITIALLY DEFERRED`) verifies at `COMMIT` that every `txn_id` has `>= 2` entries, a single currency, and `SUM(D) - SUM(C) == 0`.
-3. **Append-Only Immutability ([V002](db/migrations/V002__ledger_invariants_and_immutability.sql)):** `BEFORE UPDATE OR DELETE` triggers abort any mutation on `ledger_entries` or `payment_events`.
+1. **You can't post without a transaction:** `LedgerService::postTransaction(DbTransaction& tx, ...)` takes a `DbTransaction&`, so ledger entries always commit or roll back alongside the payment, settlement, or recon update that caused them.
+2. **Postgres checks the math at commit:** `trg_enforce_balanced_ledger_txn` in [V002](db/migrations/V002__ledger_invariants_and_immutability.sql) is a deferred constraint trigger that verifies every `txn_id` has at least 2 entries, uses a single currency, and satisfies `SUM(D) - SUM(C) == 0`.
+3. **History can't be edited:** `BEFORE UPDATE OR DELETE` triggers block any edits or deletes on `ledger_entries` and `payment_events`.
 
 ### Worked Example (`100,000` paise capture, `200 bps` = 2% fee, `30,000` partial refund)
 
-> **Policy ([ADR-006](docs/adr/ADR-006-non-refundable-platform-fees.md)):** Platform processing fees are **non-refundable** on customer refunds.
+Platform processing fees are non-refundable when a customer gets a refund ([ADR-006](docs/adr/ADR-006-non-refundable-platform-fees.md)).
 
 | Event (`kind`) | `idempotency_ref` | Debit Account (`D`) | Credit Account (`C`) | Amount (Minor) |
 | :--- | :--- | :--- | :--- | ---: |
@@ -266,9 +276,9 @@ After all 5 events: `ACQUIRER_RECEIVABLE = 0`, `MERCHANT_PAYABLE = 0`, `PLATFORM
 
 ---
 
-## 5. Transactional Outbox, Webhooks & SSRF Guard
+## 5. Outbox, Webhooks & SSRF Checks
 
-Every significant payment state change writes an event to `outbox_events` inside the **same transaction** as `payments` (eliminating dual-write loss).
+Instead of firing webhooks inline during an API request, every state change inserts a row into `outbox_events` inside the same database transaction as `payments`. The worker then fans those events out to `webhook_deliveries` and delivers them asynchronously.
 
 ```mermaid
 sequenceDiagram
@@ -300,12 +310,13 @@ sequenceDiagram
     end
 ```
 
-* **Verification:** `HmacSigner` computes `HMAC_SHA256(secret, t + "." + raw_body)` using OpenSSL and validates with `CRYPTO_memcmp` and a `|now - t| <= 300s` replay window (supporting dual-secret rotation via `secret_current` / `secret_previous`).
-* **Replay:** `POST /v1/webhook-deliveries/{id}/replay` resets `status = 'PENDING'`, `attempts = 0`, and `next_attempt_at = now()`.
+Webhooks are signed with `HMAC_SHA256(secret, t + "." + raw_body)` using OpenSSL, compared with `CRYPTO_memcmp` inside a `±300s` replay window, and support two active secrets (`secret_current` and `secret_previous`) so keys can rotate without downtime. If a delivery ends up dead-lettered, `POST /v1/webhook-deliveries/{id}/replay` puts it back to `PENDING` with `attempts = 0`.
+
+Before any socket `connect()`, `SsrfGuard` resolves DNS and blocks loopback, RFC1918 private subnets, link-local / cloud metadata (`169.254.169.254`), IPv4-mapped IPv6 (`::ffff:0:0/96`), IPv4-compatible IPv6 (`::/96`), and NAT64 (`64:ff9b::/96`). HTTP redirects are also turned off.
 
 ---
 
-## 6. T+1 Settlement & 3-Way Reconciliation
+## 6. T+1 Settlement & Reconciliation
 
 ```mermaid
 flowchart TD
@@ -340,11 +351,11 @@ flowchart TD
 
 ---
 
-## 7. Empirical Performance Engineering
+## 7. Query Tuning & Benchmark Results
 
-Measured natively on **Windows 11** (AMD Ryzen 7 7840HS, 15.29 GiB RAM, PostgreSQL `17.6` default `128MB` `shared_buffers`) using the open-model `constant-arrival-rate` load driver ([bench_driver.mjs](loadtest/bench_driver.mjs)) against a **500,000-payment / 1,000,000-row Pareto-skewed dataset** ([seed.sql](loadtest/seed.sql), where top 5 merchants hold 40% of volume and Merchant 1 holds 100,000 rows).
+All numbers below were measured on Windows 11 (AMD Ryzen 7 7840HS, 15.29 GiB RAM, PostgreSQL `17.6` with default `128MB` `shared_buffers`) using an open-model load generator ([bench_driver.mjs](loadtest/bench_driver.mjs)) against 500,000 Pareto-skewed payments (~1M rows from [seed.sql](loadtest/seed.sql), where the top 5 merchants hold 40% of traffic and Merchant 1 alone has 100k rows).
 
-### Open-Model 4-Step Optimization Ladder (`200 req/s`: 70% `GET /{id}` / 25% `GET /payments` / 5% `POST /payments`)
+### 4-Step Tuning Ladder (`200 req/s`: 70% `GET /{id}`, 25% `GET /payments`, 5% `POST /payments`)
 
 ```mermaid
 flowchart LR
@@ -365,15 +376,16 @@ flowchart LR
 | **2: Pool Tuned** | `V004` + Keyset + `DB_POOL_SIZE=32`, cache OFF | `199.90` | `3.29` | `9.68` | `22.04` | `0.000%` | `0.00%` |
 | **3: Versioned Cache** | `V004` + Keyset + `DB_POOL_SIZE=32` + Versioned Gateway Cache | `199.88` | `1.60` | `10.08` | `22.84` | `0.000%` | `100.00%` |
 
-* **`GET /v1/payments/{id}` (70% of traffic):** `6057.26 ms` p50 (Step 0 collapse) → `2.86 ms` p50 (Step 2 DB-backed) → **`1.38 ms` p50 / `2.55 ms` p95** (Step 3 versioned cache, **51.8%** p50 cut).
-* **Isolated Pagination Micro-Benchmark (`25 req/s`):** `OFFSET 5000` (`V003`) **`337.70 ms` p50 / `575.72 ms` p99** → Keyset cursor (`V004`) **`3.77 ms` p50 / `9.79 ms` p99** (**`89.5x`** p50 speedup).
-* **`EXPLAIN (ANALYZE, BUFFERS)`:** With [V004](db/migrations/V004__optimized_indexes.sql)'s `INCLUDE` list matching [PaymentRepository.cpp](core/src/payment/PaymentRepository.cpp)'s `kPaymentListColumns` and table-qualified `ORDER BY p.created_at DESC, p.id DESC`, PostgreSQL switches from `Parallel Bitmap Heap Scan` + disk `Sort` (`165.924 ms`) to a pure **`Index Only Scan using idx_payments_merchant_status_cover`** (`1.320 ms`, zero `Incremental Sort`).
+What changed between steps:
+* **`GET /v1/payments/{id}`** dropped from `6057.26 ms` p50 in Step 0 down to `2.86 ms` p50 against Postgres in Step 2, and `1.38 ms` p50 (`2.55 ms` p95) once the versioned gateway cache warmed up.
+* **Pagination (`25 req/s`):** Deep `OFFSET 5000` scanning on `V003` sat at `337.70 ms` p50 (`575.72 ms` p99). Switching to keyset cursor pagination on `V004` brought that down to `3.77 ms` p50 (`9.79 ms` p99) — roughly `89.5x` faster at p50.
+* **`EXPLAIN (ANALYZE, BUFFERS)`:** Aligning [V004](db/migrations/V004__optimized_indexes.sql)'s `INCLUDE` columns with [PaymentRepository.cpp](core/src/payment/PaymentRepository.cpp) lets Postgres replace a `Parallel Bitmap Heap Scan` + disk `Sort` (`165.924 ms`) with an `Index Only Scan using idx_payments_merchant_status_cover` (`1.320 ms`).
 
-Full raw plans and JSON summaries live in [docs/benchmarks/RESULTS.md](docs/benchmarks/RESULTS.md) and [loadtest/results/](loadtest/results).
+Raw plans and JSON outputs are in [docs/benchmarks/RESULTS.md](docs/benchmarks/RESULTS.md) and [loadtest/results/](loadtest/results).
 
 ---
 
-## 8. Repository Layout & Module Guide
+## 8. Repository Layout
 
 ```text
 paystream/
@@ -421,9 +433,9 @@ paystream/
 
 ---
 
-## 9. REST API & Error Contract Reference
+## 9. REST API & Error Reference
 
-All `/v1/*` requests require `Authorization: Bearer sk_test_...`; mutating payment `POST` routes require `Idempotency-Key`. Responses include `X-Request-Id`, `X-RateLimit-Limit`, `X-RateLimit-Remaining`, and `X-Idempotent-Replay: true|false`.
+All `/v1/*` requests need `Authorization: Bearer sk_test_...`, and mutating payment `POST` calls need an `Idempotency-Key`. Responses echo `X-Request-Id`, `X-RateLimit-Limit`, `X-RateLimit-Remaining`, and `X-Idempotent-Replay: true|false`.
 
 | Method | Path | Success | Description |
 | :--- | :--- | :---: | :--- |
@@ -513,11 +525,11 @@ cmake --build core/build -j
 
 | Service | URL | Purpose |
 | :--- | :--- | :--- |
-| **Operational Cockpit (`dashboard`)** | `http://127.0.0.1:5173` | Interactive React UI for payments, audit drawers, chaos, webhooks & recon |
-| **Edge Gateway (`gateway`)** | `http://127.0.0.1:3000` | Public merchant API (`/v1/*`), Swagger/health (`/readyz`), Prometheus (`/metrics`) |
-| **C++ Core API (`core --mode api`)** | `http://127.0.0.1:8080` | Internal ACID engine & Prometheus (`/metrics`) |
+| **Dashboard (`dashboard`)** | `http://127.0.0.1:5173` | React UI for payments, audit drawers, chaos toggles, webhooks & recon |
+| **Edge Gateway (`gateway`)** | `http://127.0.0.1:3000` | Public merchant API (`/v1/*`), health (`/readyz`), Prometheus (`/metrics`) |
+| **C++ Core API (`core --mode api`)** | `http://127.0.0.1:8080` | Internal Postgres & ledger engine + `/metrics` |
 | **C++ Core Worker (`core --mode worker`)** | `http://127.0.0.1:8081` | Inquiry, outbox relay, webhook dispatch, audit & auth-expiry worker |
-| **Acquirer Simulator (`simulator`)** | `http://127.0.0.1:4001` | Deterministic upstream card acquirer + chaos fault injector |
+| **Acquirer Simulator (`simulator`)** | `http://127.0.0.1:4001` | Fake card acquirer + fault injector |
 
 To stop everything later (including local PostgreSQL):
 ```powershell
@@ -541,7 +553,7 @@ docker compose up --build
 
 ---
 
-### Interactive Walkthrough: Using the Dashboard & API
+### Trying It Out (Dashboard & API)
 
 #### 1. Seeded Test Merchants (`V005__dev_seed.sql`)
 
@@ -550,11 +562,11 @@ docker compose up --build
 | **Alpha Commerce** | `INR` | `200` (2.00%) | `50 rps` / `100 burst` | `Bearer sk_test_m01_alpha_secret_12345` |
 | **Beta Retail** | `USD` | `250` (2.50%) | `20 rps` / `40 burst` | `Bearer sk_test_m02_beta_secret_67890` |
 
-#### 2. Explore via the React Dashboard (`http://127.0.0.1:5173`)
-* **Payments Explorer:** Create payments with magic tokens (`tok_approve`, `tok_timeout_after`, `tok_decline_funds`), filter by status using keyset pagination, launch the **100x Idempotency Storm Lab**, and click any row to open the **Audit Drawer** showing the FSM event timeline side-by-side with balanced double-entry ledger postings.
-* **Settlements & Recon:** Trigger a T+1 settlement payout batch (`POST /v1/settlements/run`), run 3-way reconciliation against simulator CSVs (`POST /v1/reconciliation/run`), inspect the 6 break classifications, and resolve discrepancies with balanced `RECON_ADJUSTMENT` postings.
-* **Webhooks Console:** Register webhook endpoints (notice `127.0.0.1` / `169.254.169.254` are dead-lettered as `ssrf_blocked`, while `localhost` is allowlisted for local testing via `WEBHOOK_ALLOW_HOSTS=localhost`), inspect delivery attempts, and replay dead-lettered events.
-* **Chaos & Telemetry:** Toggle simulator latency (`delay_ms`), error rate (`error_rate_pct`), or socket drops (`drop_after_commit`), and watch the C++ `CircuitBreaker` state (`CLOSED -> OPEN -> HALF_OPEN`), cache hit ratio, and ledger imbalance telemetry update live.
+#### 2. In the React Dashboard (`http://127.0.0.1:5173`)
+* **Payments Explorer:** Create test payments with magic tokens (`tok_approve`, `tok_timeout_after`, `tok_decline_funds`), filter by status, trigger the 100x idempotency storm test, and click any payment row to view its event timeline next to its double-entry ledger entries.
+* **Settlements & Recon:** Run a T+1 settlement batch (`POST /v1/settlements/run`), run 3-way reconciliation against simulator CSVs (`POST /v1/reconciliation/run`), inspect any breaks, and resolve them with balancing adjustment postings.
+* **Webhooks Console:** Register endpoints (`127.0.0.1` and `169.254.169.254` are blocked immediately as `ssrf_blocked`, while `localhost` works in local dev via `WEBHOOK_ALLOW_HOSTS=localhost`), check delivery attempts, and replay dead-lettered events.
+* **Chaos & Telemetry:** Inject simulator latency (`delay_ms`), HTTP errors (`error_rate_pct`), or dropped sockets (`drop_after_commit`), and watch the C++ `CircuitBreaker` state, cache hit rate, and ledger balance metrics move live.
 
 #### 3. Exercise the Payment Lifecycle via API (`curl` / PowerShell)
 
@@ -613,7 +625,7 @@ Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:3000/v1/reconciliation/run
 
 ---
 
-## 11. Verified Test Coverage & Benchmarks
+## 11. Test Coverage & Running Checks
 
 ### Running the Full Test & Benchmark Suites
 ```powershell
@@ -644,7 +656,7 @@ node loadtest/bench_driver.mjs
 
 ---
 
-## 12. Architecture Decision Records & Specs
+## 12. Design Notes & ADRs
 
 * **Revised C++20 Architecture Plan:** [docs/CPP_ARCHITECTURE_PLAN.md](docs/CPP_ARCHITECTURE_PLAN.md)
 * **OpenAPI 3.1 Contract:** [docs/api/openapi.yaml](docs/api/openapi.yaml)
