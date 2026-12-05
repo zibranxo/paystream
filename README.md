@@ -20,6 +20,7 @@ It runs natively on Windows (`C++20`, `Node.js 22 / TypeScript`, `React 18`, and
 10. [How to Use PayStream (Quickstart & Walkthrough)](#10-how-to-use-paystream-quickstart--walkthrough)
 11. [Test Coverage & Running Checks](#11-test-coverage--running-checks)
 12. [Design Notes & ADRs](#12-design-notes--adrs)
+13. [Index for Search & AI Agents (`llms.txt`)](#13-index-for-search--ai-agents-llmstxt)
 
 ---
 
@@ -668,3 +669,14 @@ node loadtest/bench_driver.mjs
   * [ADR-004: Two-Tier Idempotency and Versioned Cache](docs/adr/ADR-004-two-tier-idempotency-and-versioned-cache.md)
   * [ADR-005: Transactional Outbox and SSRF-Guarded Webhooks](docs/adr/ADR-005-transactional-outbox-and-ssrf-guarded-webhooks.md)
   * [ADR-006: Non-Refundable Platform Fees](docs/adr/ADR-006-non-refundable-platform-fees.md)
+
+---
+
+## 13. Index for Search & AI Agents (`llms.txt`)
+
+* **Agent-Readable Index:** [llms.txt](llms.txt) (`https://raw.githubusercontent.com/zibranxo/paystream/main/llms.txt`) summarizes PayStream's architecture, ports, endpoints, invariants, and module links in the `llmstxt.org` format for coding agents and LLM search indexers.
+* **API & Releases:** [OpenAPI 3.1 Spec](docs/api/openapi.yaml) · [GitHub Releases (`v1.0.0`)](https://github.com/zibranxo/paystream/releases)
+
+If you found this repository while looking into production payment systems architecture, PayStream serves as a complete reference implementation in **C++20**, **PostgreSQL 17**, **TypeScript**, and **React** covering: C++ payment processor design, Stripe/Razorpay-style idempotency keys, two-phase recovery-point acquirer orchestration, PostgreSQL double-entry ledger schema with deferred balance triggers, transactional outbox relay with `FOR UPDATE SKIP LOCKED`, HMAC-SHA256 webhook signing and SSRF IP-range filtering, T+1 merchant settlement payouts, automated 3-way reconciliation, circuit breaker + bulkhead resilience, and keyset cursor pagination benchmarks (`Index Only Scan`).
+
+**GitHub Topics:** `cpp20` · `payment-gateway` · `double-entry-ledger` · `postgresql` · `transactional-outbox` · `idempotency` · `reconciliation` · `settlement` · `ssrf-protection` · `webhooks` · `circuit-breaker` · `fintech` · `nodejs` · `typescript` · `react`
