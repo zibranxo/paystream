@@ -97,6 +97,8 @@ function startMockCore(state: MockCoreState): Promise<{ url: string; close: () =
           res.end(JSON.stringify(existing.body));
           return;
         }
+        const isTimeoutAfter = body.payment_token === 'tok_timeout_after';
+        const statusCode = isTimeoutAfter ? 202 : 201;
         const created = {
           id: TEST_PAYMENT_ID,
           merchant_id: TEST_MERCHANT_ID,
@@ -106,14 +108,16 @@ function startMockCore(state: MockCoreState): Promise<{ url: string; close: () =
           refunded_minor: 0,
           currency: body.currency ?? 'INR',
           capture_method: body.capture_method ?? 'MANUAL',
-          status: 'AUTHORIZED',
+          status: isTimeoutAfter ? 'PENDING_ACQUIRER' : 'AUTHORIZED',
           acquirer_ref: 'acq_1',
-          version: 1,
+          version: isTimeoutAfter ? 0 : 1,
           created_at: '2026-12-04T00:00:00Z',
           updated_at: '2026-12-04T00:00:00Z',
         };
-        state.idempotencyStore.set(idemKey, { hash: reqHash, status: 201, body: created });
-        res.writeHead(201, { 'Content-Type': 'application/json', 'X-Idempotent-Replay': 'false' });
+        state.paymentStatus = created.status;
+        state.paymentVersion = created.version;
+        state.idempotencyStore.set(idemKey, { hash: reqHash, status: statusCode, body: created });
+        res.writeHead(statusCode, { 'Content-Type': 'application/json', 'X-Idempotent-Replay': 'false' });
         res.end(JSON.stringify(created));
         return;
       }
@@ -493,5 +497,80 @@ describe('Gateway integration with InMemoryRedisGatewayClient & fallback', () =>
     expect(limit2.headers['x-idempotent-replay']).toBe('true');
     expect(limit2.body.error.code).toBe('amount_exceeds_limit');
     expect(mockState.refundCalls).toBe(1);
+  });
+
+  it('does not cache transient PENDING_ACQUIRER or CREATED statuses, allowing polling to observe out-of-band AUTHORIZED resolution and then caching AUTHORIZED', async () => {
+    mockState.burstCapacity = 50;
+
+    // Unit guard check on PaymentStatusCache.setIfNewer
+    const directCache = new PaymentStatusCache(
+      gw.redis,
+      gw.metrics,
+      gw.logger,
+      mockCore.url,
+      500,
+      300
+    );
+    await directCache.setIfNewer(TEST_MERCHANT_ID, TEST_PAYMENT_ID, {
+      id: TEST_PAYMENT_ID,
+      status: 'CREATED',
+      version: 0,
+    });
+    await directCache.setIfNewer(TEST_MERCHANT_ID, TEST_PAYMENT_ID, {
+      id: TEST_PAYMENT_ID,
+      status: 'PENDING_ACQUIRER',
+      version: 0,
+    });
+    expect(await gw.redis.hgetall(`pay:v1:${TEST_MERCHANT_ID}:${TEST_PAYMENT_ID}`)).toEqual({});
+
+    // 1. POST /v1/payments with tok_timeout_after -> 202 PENDING_ACQUIRER (must NOT populate cache)
+    const createRes = await request(gw.app)
+      .post('/v1/payments')
+      .set('Authorization', `Bearer ${TEST_API_KEY}`)
+      .set('Idempotency-Key', 'K_timeout_no_cache')
+      .send({
+        order_reference: 'ord_timeout_no_cache',
+        amount_minor: 10000,
+        currency: 'INR',
+        capture_method: 'MANUAL',
+        payment_token: 'tok_timeout_after',
+      });
+    expect(createRes.status).toBe(202);
+    expect(createRes.body.status).toBe('PENDING_ACQUIRER');
+    expect(await gw.redis.hgetall(`pay:v1:${TEST_MERCHANT_ID}:${TEST_PAYMENT_ID}`)).toEqual({});
+
+    // 2. Poll GET while still PENDING_ACQUIRER -> X-Cache: MISS, still does NOT populate cache
+    const pollPending = await request(gw.app)
+      .get(`/v1/payments/${TEST_PAYMENT_ID}`)
+      .set('Authorization', `Bearer ${TEST_API_KEY}`);
+    expect(pollPending.status).toBe(200);
+    expect(pollPending.headers['x-cache']).toBe('MISS');
+    expect(pollPending.body.status).toBe('PENDING_ACQUIRER');
+    expect(mockState.getPaymentCalls).toBe(1);
+    expect(await gw.redis.hgetall(`pay:v1:${TEST_MERCHANT_ID}:${TEST_PAYMENT_ID}`)).toEqual({});
+
+    // 3. Simulate out-of-band core-worker inquiry resolution -> AUTHORIZED (version=1)
+    mockState.paymentStatus = 'AUTHORIZED';
+    mockState.paymentVersion = 1;
+
+    // 4. Next GET passes through to Core, observes AUTHORIZED, and populates cache
+    const pollAuthorized = await request(gw.app)
+      .get(`/v1/payments/${TEST_PAYMENT_ID}`)
+      .set('Authorization', `Bearer ${TEST_API_KEY}`);
+    expect(pollAuthorized.status).toBe(200);
+    expect(pollAuthorized.headers['x-cache']).toBe('MISS');
+    expect(pollAuthorized.body.status).toBe('AUTHORIZED');
+    expect(pollAuthorized.body.version).toBe(1);
+    expect(mockState.getPaymentCalls).toBe(2);
+
+    // 5. Subsequent GET hits versioned cache
+    const cachedAuthorized = await request(gw.app)
+      .get(`/v1/payments/${TEST_PAYMENT_ID}`)
+      .set('Authorization', `Bearer ${TEST_API_KEY}`);
+    expect(cachedAuthorized.status).toBe(200);
+    expect(cachedAuthorized.headers['x-cache']).toBe('HIT');
+    expect(cachedAuthorized.body.status).toBe('AUTHORIZED');
+    expect(cachedAuthorized.body.version).toBe(1);
+    expect(mockState.getPaymentCalls).toBe(2);
   });
 });

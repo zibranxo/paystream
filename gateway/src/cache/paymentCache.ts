@@ -100,6 +100,7 @@ export class PaymentStatusCache {
   ): Promise<void> {
     if (!this.redis.isAvailable()) return;
     if (typeof paymentBody.version !== 'number' || !Number.isInteger(paymentBody.version)) return;
+    if (paymentBody.status === 'PENDING_ACQUIRER' || paymentBody.status === 'CREATED') return;
 
     const cacheKey = `pay:v1:${merchantId}:${paymentId}`;
     const ttl = this.baseTtlSec + Math.floor(Math.random() * 31);

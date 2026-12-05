@@ -106,6 +106,7 @@ export function createV1Router(deps: V1RouterDeps): Router {
           options.updateCacheFromPayment &&
           downstream.status >= 200 &&
           downstream.status < 300 &&
+          downstream.status !== 202 &&
           downstream.body &&
           typeof downstream.body === 'object'
         ) {
